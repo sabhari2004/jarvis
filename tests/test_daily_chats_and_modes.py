@@ -247,6 +247,98 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
         self.assertTrue(dec["fallback"])
         self.assertEqual(dec["reply"], "")
 
+    def test_2026_12_18_speech_cutoff_hysteresis_anti_roleplay_agy_and_desktop_query(self):
+        import jarvis
+        import ollama_service
+
+        # 1) Continuation hysteresis keeps softer trailing syllables (~200 RMS after 600 RMS onset)
+        quiet = (np.full(jarvis.CHUNK, 110, dtype=np.int16)).tobytes()  # base_floor=110 -> onset thr=264, cont thr=181.5
+        onset = (np.full(jarvis.CHUNK, 600, dtype=np.int16)).tobytes()
+        soft_tail = (np.full(jarvis.CHUNK, 210, dtype=np.int16)).tobytes()  # between cont(181.5) and onset(264)!
+
+        class _HystMic:
+            def __init__(self, chunks):
+                self._it = iter(chunks)
+            def get_read_available(self):
+                return 0
+            def read(self, _n, exception_on_overflow=False):
+                return next(self._it)
+
+        arr = jarvis.record_audio(
+            _HystMic([quiet] * 12 + [onset] * 3 + [soft_tail] * 8 + [quiet] * 10),
+            max_seconds=5,
+            silence_seconds=0.4,
+            start_timeout=3.0,
+            return_array=True,
+            pre_roll_ms=160,
+        )
+        self.assertIsNotNone(arr)
+        # All 8 soft_tail chunks must stay captured (>= 11 chunks total) instead of cutting off after 0.4s
+        self.assertGreaterEqual(len(arr), 11 * jarvis.CHUNK)
+
+        # 2) Fake action roleplay from LLM is detected and rejected in decide_action + memory scrub
+        roleplay = (
+            "I'll open the AGY (Advanced Geospatial Engine) in the terminal. "
+            "Let me start by opening AGY... (opening AGY in terminal) ...and navigating to the project folder..."
+        )
+        self.assertTrue(ollama_service.is_fake_action_roleplay(roleplay))
+        self.assertTrue(ollama_service.is_corrupt_memory_text(roleplay))
+        rp_resp = MagicMock(status_code=200)
+        rp_resp.json.return_value = {
+            "message": {"content": json.dumps({"mode": "chat", "tool": None, "args": {}, "reply": roleplay})}
+        }
+        with patch("ollama_service.requests.post", return_value=rp_resp):
+            dec_rp = ollama_service.decide_action("jarvis", "open agy")
+        self.assertTrue(dec_rp["fallback"])
+        self.assertEqual(dec_rp["reply"], "")
+
+        # 3) "So open AGUI and in the folder named as a personal project..." launches real AGY in folder
+        fake_win = MagicMock()
+        proj_dir = os.path.join(self.tmpdir.name, "personal project")
+        os.makedirs(proj_dir, exist_ok=True)
+        with patch.object(jarvis, "HOME", self.tmpdir.name), \
+             patch("jarvis.find_cli_app", return_value="/home/sabhari/.local/bin/agy"), \
+             patch("jarvis.access_level", return_value="FULL"), \
+             patch("jarvis._launch_cli_in_terminal", return_value=(True, ["xfce4-terminal"])) as launch_mock, \
+             patch("jarvis._append_conversation_turn"), \
+             patch("jarvis.respond") as agy_resp:
+            handled = jarvis.handle_agy_cli_command(
+                fake_win,
+                "So open AGUI and in the folder named as a personal project And then create 3D design right now by prompting",
+                "so open agui and in the folder named as a personal project and then create 3d design right now by prompting",
+            )
+        self.assertTrue(handled)
+        launch_mock.assert_called_once_with("agy", cwd=proj_dir)
+        self.assertIn("personal project", agy_resp.call_args[0][1].lower())
+
+        # Missing folder reports honestly instead of pretending to navigate
+        with patch.object(jarvis, "HOME", self.tmpdir.name), \
+             patch("jarvis.find_cli_app", return_value="/home/sabhari/.local/bin/agy"), \
+             patch("jarvis._launch_cli_in_terminal") as no_launch, \
+             patch("jarvis._append_conversation_turn"), \
+             patch("jarvis.respond") as miss_resp:
+            handled_miss = jarvis.handle_agy_cli_command(
+                fake_win,
+                "open agy in the folder named nonexistent_xyz",
+                "open agy in the folder named nonexistent_xyz",
+            )
+        self.assertTrue(handled_miss)
+        no_launch.assert_not_called()
+        self.assertIn("couldn't find", miss_resp.call_args[0][1].lower())
+
+        # 4) "is firefox just there only right" answers from real X11 windows instead of hallucinating Edge
+        with patch("jarvis._collect_open_desktop_windows", return_value=("Mozilla Firefox", ["Mozilla Firefox"])), \
+             patch("jarvis.mem_add_turn"), \
+             patch("jarvis.respond") as desk_resp:
+            handled_desk = jarvis.handle_desktop_context_question(
+                fake_win,
+                "is firefox just there only right",
+                "is firefox just there only right",
+            )
+        self.assertTrue(handled_desk)
+        self.assertIn("Mozilla Firefox", desk_resp.call_args[0][1])
+        self.assertNotIn("edge", desk_resp.call_args[0][1].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

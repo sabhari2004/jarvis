@@ -253,7 +253,23 @@ _CORRUPT_MEMORY_MARKERS = (
     "cankel",
     "arstey",
     "kovaita karakti",
+    "advanced geospatial engine",
+    "given desktop control result",
+    "3ddesign.html",
 )
+
+_FAKE_ACTION_ROLEPLAY_RE = re.compile(
+    r"\((?:opening|navigating|running|launching|creating|typing|searching|checking|executing)\b[^)]*\)"
+    r"|\b(?:i'?ve\s+already\s+opened|i'?m\s+now\s+in\s+the\s+(?:project\s+)?folder|let\s+me\s+start\s+by\s+opening)\b",
+    re.I,
+)
+
+
+def is_fake_action_roleplay(text: Any) -> bool:
+    """Detect LLM roleplay pretending to execute desktop/terminal actions without a real tool call."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return bool(_FAKE_ACTION_ROLEPLAY_RE.search(text))
 
 _LANG_NAME_TO_CODE = {
     "english": "en",
@@ -332,6 +348,8 @@ def is_corrupt_memory_text(text: Any) -> bool:
         return False
     low = t.lower()
     if any(m in low for m in _CORRUPT_MEMORY_MARKERS):
+        return True
+    if is_fake_action_roleplay(t):
         return True
     # Detect garbled mixtures combining 2+ unrelated non-Latin scripts (e.g., Tamil + Malayalam + Japanese)
     scripts = 0
@@ -701,7 +719,7 @@ def decide_action(
             f"2. 'tool_call': ONLY for explicit actions (vitals, web search, screen_vision, write_file, read/check file, git, tasks/notes, command, named package install). For current/today/{now.year} info or Tanglish like 'ippo enna padam release aayirukku', use 'web_search_permission'.\n"
             "3. 'install_package': ONLY when user explicitly names the exact package (never invent a package name). If no package is named, use 'clarify'.\n"
             "4. 'clarify': when an action/install/command/file lacks a package name or path; ask one brief question in 'reply'.\n"
-            "5. Never invent tool names/args (pass args: {} when none). Never claim you ran/saved/searched without emitting a tool_call.\n"
+            "5. Never invent tool names/args (pass args: {} when none). Never roleplay '(opening ...)' or claim you opened/navigated/ran anything without emitting a tool_call. Never invent acronyms like AGY.\n"
             f"Permitted tools for {p.name}:\n{catalog_text}"
         )
     else:
@@ -714,7 +732,7 @@ def decide_action(
             "3. STRICT RULE for 'install_package': ONLY choose 'install_package' when the user explicitly names a concrete software or package name to install (never invent a package name if none was stated). General talk about improving JARVIS, learning, or speed MUST use mode 'chat' (or 'clarify' if they asked to install something without naming what).\n"
             "4. Use mode 'clarify' if the user wants an install/command/file action but a package name, path, or intent is missing or ambiguous. Ask one brief plain-text question in 'reply'.\n"
             "5. Never invent tool names or arguments (never set cwd to '/' or pass GUI app phrases like 'new terminal' to run_command). For tools with no arguments (like system_vitals), pass args: {}.\n"
-            "6. NEVER claim you created, wrote, saved, executed, or searched anything unless you emit a real tool_call for it.\n"
+            "6. NEVER roleplay actions with '(opening ...)' or '(navigating ...)' and NEVER claim you created, opened, navigated, wrote, saved, executed, or searched anything unless you emit a real tool_call for it. Never invent fake meanings for CLI tools like AGY.\n"
             f"Permitted tools for {p.name}:\n{catalog_text}"
         )
     if extra_system_context:
@@ -802,6 +820,7 @@ def decide_action(
                 and not re.search(r'[.!?…"\')\]]$|[\u0964\u3002]$', reply)
             )
             or re.search(r"\b(?:text-based\s+(?:ai|assistant|conversation)|cannot\s+hear\s+or\s+speak|not\s+capable\s+of\s+hearing)\b", reply, re.I)
+            or is_fake_action_roleplay(reply)
         ) else {"mode": "chat", "tool": None, "args": {}, "reply": reply, "fallback": False}
 
     except requests.exceptions.ConnectionError:

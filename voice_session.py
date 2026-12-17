@@ -274,7 +274,7 @@ class FasterWhisperBackend:
             "beam_size": max(1, int(beam_size)),
             "best_of": 1,
             "vad_filter": True,
-            "vad_parameters": vad_parameters or {"threshold": 0.45, "min_silence_duration_ms": 420, "speech_pad_ms": 160},
+            "vad_parameters": vad_parameters or {"threshold": 0.35, "min_silence_duration_ms": 800, "speech_pad_ms": 280},
             "condition_on_previous_text": False,
             "no_speech_threshold": no_speech_threshold,
             "log_prob_threshold": log_prob_threshold,

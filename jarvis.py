@@ -413,13 +413,13 @@ WAKE_THRESHOLD = float(os.environ.get("JARVIS_WAKE_THRESHOLD", "0.22"))
 TURNS = 10                  # max back-and-forth turns per wake-up; silence or "stop" ends it sooner
 WHISPER_HOTWORDS_LIST = [
     "ChatGPT", "Firefox", "YouTube", "Google", "GitHub", "Gemini", "Spotify",
-    "Gmail", "Venmadhiye", "Mudhal Nee Mudivum Nee", "Minnale",
+    "Gmail", "AGY", "Antigravity", "3D", "Venmadhiye", "Mudhal Nee Mudivum Nee", "Minnale",
     "Sabhari", "2026", "browser", "login", "search", "open source", "repository", "repo", "starred", "Jarvis",
 ]
 WHISPER_HOTWORDS = ", ".join(WHISPER_HOTWORDS_LIST)
 WHISPER_PROMPT = (
-    "Voice commands for Jarvis: end conversation, stop listening, start call, end call, Jarvis, Sabhari, 2026, open, open source, play, search, browser, login, new tab, "
-    "ChatGPT, Firefox, YouTube, Google, GitHub, repository, repo, Gemini, Spotify, Gmail, Venmadhiye, Mudhal Nee Mudivum Nee, Minnale, song, "
+    "Voice commands for Jarvis: end conversation, stop listening, start call, end call, create new chat, Jarvis, Sabhari, 2026, open, open source, play, search, browser, login, new tab, "
+    "ChatGPT, Firefox, YouTube, Google, GitHub, repository, repo, Gemini, Spotify, Gmail, AGY, Antigravity, project, folder, 3D design, Venmadhiye, Mudhal Nee Mudivum Nee, Minnale, song, "
     "ippo, enna, padam, release, aayirukku, theatre, oditu, irukku, sollu, pannu, current, Tamil, movies, "
     "install, pip, apt, git, status, check, terminal, Python."
 )
@@ -1183,10 +1183,17 @@ HTML_GUI = r"""<!DOCTYPE html>
         if (!box) return;
         box.innerHTML = '';
         if (!Array.isArray(sessions)) return;
+        const dayCounts = {};
+        sessions.forEach(function (s) { dayCounts[s.day_key] = (dayCounts[s.day_key] || 0) + 1; });
         sessions.forEach(function (s) {
             const b = document.createElement('button');
             b.className = 'sess-chip' + (s.is_active ? ' active' : '');
-            b.innerText = s.day_label + (s.turn_count ? ' (' + s.turn_count + ')' : '');
+            let label = s.day_label;
+            if ((dayCounts[s.day_key] || 0) > 1 && s.title && !s.title.startsWith('Chat — ')) {
+                const shortT = s.title.length > 14 ? s.title.slice(0, 13) + '…' : s.title;
+                label = s.day_label + ': ' + shortT;
+            }
+            b.innerText = label + (s.turn_count ? ' (' + s.turn_count + ')' : '');
             b.title = s.day_key + ' — ' + s.title;
             b.onclick = function () { api('switch_chat', s.id); };
             box.appendChild(b);
@@ -1712,16 +1719,16 @@ def _play_beep():
 
 def record_audio(
     mic_stream,
-    max_seconds=20,
-    silence_seconds=0.5,
+    max_seconds=25,
+    silence_seconds=1.15,
     start_timeout=8.0,
     return_array=False,
     pre_roll_ms=300,
     on_capture_stop=None,
     initial_frames=None,
 ):
-    """Record until the speaker stops talking (~450ms trailing silence cutoff),
-    keeping a ~300ms pre-roll ring buffer and trimming dead trailing silence."""
+    """Record until the speaker finishes talking (~1.15s trailing silence default),
+    using continuation hysteresis so softer trailing syllables never cut mid-sentence."""
     if not initial_frames:
         flush_mic(mic_stream)
     chunk_sec = CHUNK / RATE
@@ -1756,8 +1763,10 @@ def record_audio(
             floor.append(rms)
         base_floor = float(np.median(floor)) if floor else MIN_SPEECH_RMS
         threshold = min(max(MIN_SPEECH_RMS, 2.4 * base_floor), MAX_SPEECH_RMS)
+        cont_threshold = min(threshold, max(MIN_SPEECH_RMS * 0.78, 1.65 * base_floor))
+        active_thr = cont_threshold if speech_started else threshold
 
-        if rms > threshold:
+        if rms > active_thr:
             if not speech_started:
                 frames.extend(pre_roll)
                 speech_started = True
@@ -2350,7 +2359,7 @@ def find_cli_app(spoken):
     return None
 
 
-def _launch_cli_in_terminal(cmd_str, dry_run=False):
+def _launch_cli_in_terminal(cmd_str, dry_run=False, cwd=None):
     """Launch |cmd_str| inside a visible Linux terminal emulator."""
     term_bin = _find_terminal_emulator()
     if not term_bin:
@@ -2358,8 +2367,124 @@ def _launch_cli_in_terminal(cmd_str, dry_run=False):
     argv = _build_terminal_argv(term_bin, cmd_str)
     if dry_run:
         return True, argv
-    subprocess.Popen(argv, cwd=HOME, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    work_dir = cwd if (cwd and os.path.isdir(cwd)) else HOME
+    subprocess.Popen(argv, cwd=work_dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return True, argv
+
+
+_AGY_PROJECT_CMD_RE = re.compile(
+    r"^\s*(?:(?:hey\s+jarvis|jarvis|please|can\s+you|could\s+you|so|just)\s+)*"
+    r"(?:open|launch|start|run)\s+(?:the\s+)?(?:agy|agui|a\s+g\s+y|antigravity)\b(.*)$",
+    re.I,
+)
+_FOLDER_HINT_RE = re.compile(
+    r"\b(?:in|inside|from|at)\s+(?:the\s+|my\s+)?(?:folder|directory|dir|project)?\s*"
+    r"(?:named|called)?\s*(?:as\s+(?:a\s+|an\s+|the\s+)?)?([A-Za-z0-9_.\- ]{2,48}?)"
+    r"(?=\s+(?:and\s+then|and|then|right\s+now|by\s+prompting|to\s+create|create|prompt)\b|$)",
+    re.I,
+)
+
+
+def _find_project_folder(folder_hint):
+    """Find an existing folder matching folder_hint under HOME (up to 2 levels deep)."""
+    hint = " ".join((folder_hint or "").strip().split())
+    if not hint:
+        return None
+    hint_low = hint.lower()
+    hint_norm = re.sub(r"[^a-z0-9]+", "", hint_low)
+    candidates = []
+    search_roots = [HOME]
+    for sub in ("Documents", "Desktop", "Projects", "Downloads"):
+        p = os.path.join(HOME, sub)
+        if os.path.isdir(p):
+            search_roots.append(p)
+    seen = set()
+    for root in search_roots:
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if not entry.is_dir() or entry.name.startswith("."):
+                        continue
+                    real = os.path.abspath(entry.path)
+                    if real in seen:
+                        continue
+                    seen.add(real)
+                    name_low = entry.name.lower()
+                    name_norm = re.sub(r"[^a-z0-9]+", "", name_low)
+                    if name_low == hint_low:
+                        return real
+                    if hint_norm and name_norm == hint_norm:
+                        candidates.append((0, real))
+                    elif hint_low in name_low or (hint_norm and hint_norm in name_norm):
+                        candidates.append((1, real))
+        except OSError:
+            continue
+    if candidates:
+        candidates.sort(key=lambda item: item[0])
+        return candidates[0][1]
+    return None
+
+
+def handle_agy_cli_command(window, command, norm):
+    """Launch Antigravity CLI ('agy', or Whisper mishearing 'agui') in Terminal/optional folder."""
+    raw = (command or "").strip()
+    m = _AGY_PROJECT_CMD_RE.match(raw)
+    if not m:
+        return False
+    tail = (m.group(1) or "").strip()
+    if re.search(r"\bin\s+(?:the\s+|a\s+|new\s+)?terminal\b", tail, re.I):
+        return False  # let handle_terminal_launch_command handle explicit 'agy in terminal'
+    if not tail and not re.search(r"\b(?:agui|a\s+g\s+y|antigravity)\b", raw, re.I):
+        return False  # let handle_app_command handle bare 'open agy' directly
+
+    agy_bin = find_cli_app("agy")
+    if not agy_bin:
+        respond(window, "I couldn't find the agy command on this system.", "App Not Found")
+        return True
+
+    target_dir = HOME
+    folder_hint = ""
+    m_folder = _FOLDER_HINT_RE.search(tail)
+    if m_folder:
+        folder_hint = m_folder.group(1).strip(" .,:;!?")
+        if folder_hint and folder_hint.lower() not in {"terminal", "the terminal", "a terminal"}:
+            found_dir = _find_project_folder(folder_hint)
+            if not found_dir:
+                msg = (
+                    f"I couldn't find a folder named {folder_hint} in your home directory. "
+                    f"Create it first or tell me which folder path to open AGY in."
+                )
+                _append_conversation_turn(raw, msg)
+                respond(window, msg, "Standby")
+                return True
+            target_dir = found_dir
+
+    cmd_str = "agy"
+    risk = tool_registry.classify_command_risk(cmd_str)
+    if not should_bypass_permission(title="RUN_IN_TERMINAL", detail=f"{cmd_str} in {target_dir}", command=cmd_str, risk=risk):
+        if not load_perms().get("shell") and access_level() != "FULL":
+            respond(window, "Terminal access is locked. Give full access or switch to FULL mode first.", "Standby")
+            return True
+        allowed, cmd_str = ask_command_permission(
+            window,
+            "OPEN AGY IN TERMINAL?",
+            f"Run '{cmd_str}' inside {target_dir}.",
+            initial_command=cmd_str,
+            risk=risk,
+        )
+        if not allowed:
+            respond(window, "Okay, cancelled opening AGY.", "Standby")
+            return True
+
+    ok, _argv = _launch_cli_in_terminal(cmd_str, cwd=target_dir)
+    if not ok:
+        respond(window, "I couldn't find a terminal emulator installed on this system.", "App Not Found")
+        return True
+    where = os.path.basename(target_dir) if target_dir != HOME else "your home folder"
+    msg = f"Opening AGY in Terminal inside {where}."
+    _append_conversation_turn(raw, msg)
+    respond(window, msg, "Launching App...")
+    return True
 
 
 _IN_TERMINAL_CMD_RE = re.compile(
@@ -3199,9 +3324,10 @@ def _collect_open_desktop_windows():
 
 
 _DESKTOP_WINDOWS_QUERY_RE = re.compile(
-    r"\b(?:what|which|tell|show|list)\b.*\b(?:current|open|active|running)\b.*\b(?:tabs?|windows?|apps?|applications?)\b"
-    r"|\b(?:what|which|tell|show|list)\b.*\b(?:tabs?|windows?|apps?|applications?)\b.*\b(?:are\s+(?:currently\s+)?(?:open|active|running)|open\s+right\s+now)\b"
-    r"|\b(?:current|open)\s+(?:browser\s+)?tabs?\b.*\b(?:linux|mint|desktop|using|right\s+now|open)\b",
+    r"\b(?:what|which|tell|show|list)\b.*\b(?:current|open|active|running)\b.*\b(?:tabs?|windows?|apps?|applications?|browsers?)\b"
+    r"|\b(?:what|which|tell|show|list)\b.*\b(?:tabs?|windows?|apps?|applications?|browsers?)\b.*\b(?:are\s+(?:currently\s+)?(?:open|active|running)|open\s+right\s+now)\b"
+    r"|\b(?:current|open)\s+(?:browser\s+)?tabs?\b.*\b(?:linux|mint|desktop|using|right\s+now|open)\b"
+    r"|\bis\s+(?:only\s+)?(?:firefox|chrome|chromium|edge|browser)\s+(?:just\s+)?(?:there|open|running|active)\b",
     re.I,
 )
 
@@ -4353,6 +4479,8 @@ def chat_streaming(window, *, fast_mode=False, target_lang=None):
                 _record_tts_spoken(_clean_stream_display(full))
                 time.sleep(TTS_COOLDOWN)
         clean_full = _clean_stream_display(full)
+        if clean_full and ollama_service.is_fake_action_roleplay(clean_full):
+            clean_full = "I cannot pretend to open or navigate to folders without executing a real command. Please tell me the exact app, URL, or folder name you want me to open."
         if not clean_full and not streamer.interrupted:
             raise RuntimeError("Ollama returned an empty response.")
         print(f"JARVIS: {clean_full}")
@@ -6743,6 +6871,9 @@ def _process_command(command, window, source="voice"):
         pass
 
     # 4) open / close ANY installed application (sentence must START with the verb)
+    elif not _buddy and handle_agy_cli_command(window, command, norm):
+        pass
+
     elif not _buddy and handle_terminal_launch_command(window, command, norm):
         pass
 
@@ -6996,7 +7127,7 @@ def transcribe_audio(whisper_model, audio_input, beam_size=None):
         beam_size=beam,                   # beam_size=2 for multilingual small int8
         best_of=1,
         vad_filter=True,
-        vad_parameters={"threshold": 0.45, "min_silence_duration_ms": 420, "speech_pad_ms": 160},
+        vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 800, "speech_pad_ms": 280},
         condition_on_previous_text=False,
         initial_prompt=WHISPER_PROMPT,
         hotwords=WHISPER_HOTWORDS,
@@ -7144,7 +7275,7 @@ def _start_barge_in_watcher(mic_stream, noise_est):
     def _watch():
         ambient = min(max(float(noise_est or 260.0), 160.0), 500.0)
         barge_thr = min(MAX_SPEECH_RMS * 0.90, max(ambient * 3.0, 800.0))
-        ring = deque(maxlen=6)
+        ring = deque(maxlen=10)
         streak = 0
         was_speaking = False
         hp_state = None
@@ -7393,8 +7524,8 @@ def run_jarvis_backend(window):
                 while voice_manager.is_speaking():
                     time.sleep(0.05)
                     flush_mic(mic_stream)
-                _sil   = 0.65 if typing_mode_on() else 0.50
-                _max_s = 16 if typing_mode_on() else 12
+                _sil   = 1.25 if typing_mode_on() else 1.15
+                _max_s = 25
                 _rt_prof = _VOICE_SESSION.resolve_runtime_stt_profile(
                     WHISPER_MODEL, WHISPER_DEVICE, WHISPER_COMPUTE, WHISPER_THREADS, WHISPER_BEAM
                 )
