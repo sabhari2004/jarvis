@@ -26,9 +26,420 @@ OLLAMA_TAGS_URL = f"{OLLAMA_BASE_URL}/api/tags"
 DEFAULT_MODEL = os.environ.get("JARVIS_LLM", "llama3.2:3b")
 DEFAULT_NUM_CTX = int(os.environ.get("JARVIS_NUM_CTX", "2048"))
 
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1/interactions"
+GEMINI_API_REVISION = "2026-05-20"
+GEMINI_SUPPORTED_MODELS = (
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-3.5-flash-lite",
+)
+GEMINI_MODEL_ALIASES = {
+    "hydrogen": "gemini-4-hydrogen",
+    "gemini-hydrogen": "gemini-4-hydrogen",
+    "neon": "gemini-4-neon",
+    "gemini-neon": "gemini-4-neon",
+    "carbon": "gemini-4-carbon",
+    "gemini-carbon": "gemini-4-carbon",
+    "flash-lite": "gemini-3.5-flash-lite",
+    "gemini-flash-lite": "gemini-3.5-flash-lite",
+    "lite": "gemini-3.5-flash-lite",
+    "gemini-2.5-pro": "gemini-4-neon",
+    "gemini-2.5-flash": "gemini-4-hydrogen",
+    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash": "gemini-4-hydrogen",
+    "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-1.5-pro": "gemini-4-hydrogen",
+    "gemini-1.5-flash": "gemini-4-hydrogen",
+    "gemini-3-pro-preview": "gemini-4-neon",
+    "gemini-3.1-pro-preview": "gemini-4-neon",
+    "gemini-3-flash-preview": "gemini-4-hydrogen",
+    "gemini-3.5-flash": "gemini-4-hydrogen",
+    "gemini-3.6-flash": "gemini-4-hydrogen",
+    "gemini-3.7-flash": "gemini-4-hydrogen",
+    "gemini-3.8-flash": "gemini-4-hydrogen",
+    "gemini-3.1-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-4-argon": "gemini-4-carbon",
+}
+
 CLOUD_ROUTER_URL = os.environ.get("JARVIS_CLOUD_URL", "").strip()
 CLOUD_ROUTER_MODEL = os.environ.get("JARVIS_CLOUD_MODEL", "").strip()
 CLOUD_ROUTER_API_KEY = os.environ.get("JARVIS_CLOUD_API_KEY", os.environ.get("NVIDIA_API_KEY", os.environ.get("OPENROUTER_API_KEY", ""))).strip()
+
+
+def normalize_gemini_model(model_name: Optional[str]) -> str:
+    """Normalize friendly aliases and deprecated Gemini model names to current Gemini 4/3.5 IDs."""
+    raw = str(model_name or "").strip().lower()
+    if not raw:
+        return DEFAULT_GEMINI_MODEL
+    if raw in GEMINI_MODEL_ALIASES:
+        return GEMINI_MODEL_ALIASES[raw]
+    if raw in GEMINI_SUPPORTED_MODELS:
+        return raw
+    if raw.startswith(("gemini-1.5-", "gemini-2.0-", "gemini-2.5-")):
+        return DEFAULT_GEMINI_MODEL
+    return raw
+
+
+def _config_file_candidates() -> List[str]:
+    paths: List[str] = []
+    try:
+        cfg_dir = persona_manager.get_config_dir()
+        if cfg_dir:
+            paths.append(os.path.join(cfg_dir, "config.json"))
+    except Exception:
+        pass
+    home_cfg = os.path.join(os.path.expanduser("~"), ".jarvis", "config.json")
+    if home_cfg not in paths:
+        paths.append(home_cfg)
+    return paths
+
+
+def _read_jarvis_config() -> Dict[str, Any]:
+    for path in _config_file_candidates():
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                continue
+    return {}
+
+
+def _write_jarvis_config(updates: Dict[str, Any]) -> None:
+    paths = _config_file_candidates()
+    target = next((p for p in paths if os.path.exists(p)), paths[0])
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    cfg = _read_jarvis_config()
+    for k, v in updates.items():
+        if v is None:
+            cfg.pop(k, None)
+        else:
+            cfg[k] = v
+    tmp = f"{target}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, target)
+
+
+def get_gemini_api_key() -> str:
+    """Return Gemini API key from env vars or local JARVIS config.json (never logged)."""
+    env_key = os.environ.get("GEMINI_API_KEY", os.environ.get("GOOGLE_API_KEY", "")).strip()
+    if env_key:
+        return env_key
+    cfg = _read_jarvis_config()
+    return str(cfg.get("gemini_api_key") or "").strip()
+
+
+def has_gemini_api_key() -> bool:
+    return bool(get_gemini_api_key())
+
+
+def get_gemini_model() -> str:
+    env_m = os.environ.get("JARVIS_GEMINI_MODEL", "").strip()
+    if env_m:
+        return normalize_gemini_model(env_m)
+    cfg = _read_jarvis_config()
+    return normalize_gemini_model(cfg.get("gemini_model") or DEFAULT_GEMINI_MODEL)
+
+
+def get_llm_backend() -> str:
+    """Return preferred LLM backend: 'auto' (Gemini when online+key else Ollama), 'gemini', or 'ollama'."""
+    env_b = os.environ.get("JARVIS_LLM_BACKEND", "").strip().lower()
+    if env_b in ("auto", "gemini", "ollama"):
+        return env_b
+    cfg = _read_jarvis_config()
+    saved = str(cfg.get("llm_backend") or "auto").strip().lower()
+    return saved if saved in ("auto", "gemini", "ollama") else "auto"
+
+
+def get_preferred_ollama_model() -> str:
+    if "JARVIS_LLM" in os.environ and os.environ["JARVIS_LLM"].strip():
+        return os.environ["JARVIS_LLM"].strip()
+    cfg = _read_jarvis_config()
+    saved = str(cfg.get("ollama_model") or "").strip()
+    return saved or DEFAULT_MODEL
+
+
+def set_gemini_config(
+    *,
+    api_key: Optional[str] = None,
+    model: Optional[str] = None,
+    backend: Optional[str] = None,
+    ollama_model: Optional[str] = None,
+    clear_api_key: bool = False,
+) -> Dict[str, Any]:
+    """Persist Gemini / local LLM backend preferences cleanly without exposing keys."""
+    updates: Dict[str, Any] = {}
+    if clear_api_key:
+        updates["gemini_api_key"] = None
+    elif api_key is not None and api_key.strip():
+        updates["gemini_api_key"] = api_key.strip()
+    if model is not None and model.strip():
+        updates["gemini_model"] = normalize_gemini_model(model)
+    if backend is not None and backend.strip().lower() in ("auto", "gemini", "ollama"):
+        updates["llm_backend"] = backend.strip().lower()
+    if ollama_model is not None and ollama_model.strip():
+        updates["ollama_model"] = ollama_model.strip()
+    if updates:
+        _write_jarvis_config(updates)
+    return {
+        "has_api_key": has_gemini_api_key(),
+        "gemini_model": get_gemini_model(),
+        "llm_backend": get_llm_backend(),
+        "ollama_model": get_preferred_ollama_model(),
+        "offline": network_permission.is_offline_mode(),
+        "gemini_active": is_gemini_active(),
+        "active_label": active_llm_label(),
+    }
+
+
+def is_gemini_active() -> bool:
+    """True when online mode is allowed, backend isn't locked to Ollama, and a Gemini key exists."""
+    if network_permission.is_offline_mode():
+        return False
+    if get_llm_backend() == "ollama":
+        return False
+    return has_gemini_api_key()
+
+
+def list_local_ollama_models(timeout: float = 2.0) -> List[str]:
+    """Return installed local Ollama model names (for offline Llama switching)."""
+    try:
+        resp = requests.get(OLLAMA_TAGS_URL, timeout=timeout)
+        if resp.status_code == 200:
+            models = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
+            if models:
+                return models
+    except Exception:
+        pass
+    return [get_preferred_ollama_model()]
+
+
+def warm_local_ollama(model_name: Optional[str] = None, timeout: float = 8.0) -> bool:
+    """Pre-warm the local Ollama model in memory so offline switches respond immediately."""
+    if _ensure_offline_safe_url():
+        return False
+    model = model_name or select_runtime_llm_model(get_preferred_ollama_model())
+    try:
+        resp = requests.post(
+            OLLAMA_CHAT_URL,
+            json={"model": model, "messages": [], "keep_alive": "10m"},
+            timeout=timeout,
+        )
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+def active_llm_label() -> str:
+    """Human-readable runtime model label for status pill & logs."""
+    if is_gemini_active():
+        return f"{get_gemini_model()} (Gemini online)"
+    base = get_preferred_ollama_model()
+    try:
+        chosen = select_runtime_llm_model(base)
+    except Exception:
+        chosen = base
+    mode = "offline" if network_permission.is_offline_mode() else "local"
+    return f"{chosen} ({mode})"
+
+
+def _build_gemini_interactions_payload(
+    messages: List[Dict[str, str]],
+    *,
+    model: Optional[str] = None,
+    max_tokens: int = 240,
+    stream: bool = False,
+) -> Dict[str, Any]:
+    """Build an Interactions API payload with mandatory secret/PII redaction."""
+    system_parts: List[str] = []
+    turns: List[Dict[str, Any]] = []
+    for msg in messages:
+        role = str(msg.get("role") or "user").strip().lower()
+        clean_text = security_redaction.redact(str(msg.get("content") or ""))
+        if not clean_text.strip():
+            continue
+        if role == "system":
+            system_parts.append(clean_text)
+        else:
+            api_role = "model" if role == "assistant" else "user"
+            turns.append({"role": api_role, "content": [{"type": "text", "text": clean_text}]})
+
+    if not turns:
+        turns = [{"role": "user", "content": [{"type": "text", "text": "Hello"}]}]
+
+    payload: Dict[str, Any] = {
+        "model": normalize_gemini_model(model or get_gemini_model()),
+        "input": turns,
+        "store": False,
+        "generation_config": {
+            "max_output_tokens": max(64, int(max_tokens)),
+        },
+    }
+    if system_parts:
+        payload["system_instruction"] = "\n\n".join(system_parts)
+    if stream:
+        payload["stream"] = True
+    return payload
+
+
+def _extract_gemini_interaction_text(data: Any) -> str:
+    """Extract assistant text from either REST dict or google-genai Interaction object."""
+    if data is None:
+        return ""
+    if not isinstance(data, dict):
+        out_text = getattr(data, "output_text", None)
+        if isinstance(out_text, str) and out_text.strip():
+            return out_text.strip()
+        steps = getattr(data, "steps", None) or []
+        parts: List[str] = []
+        for step in steps:
+            if getattr(step, "type", "") == "model_output":
+                for item in (getattr(step, "content", None) or []):
+                    txt = getattr(item, "text", None)
+                    if txt:
+                        parts.append(str(txt))
+        return "".join(parts).strip()
+
+    if isinstance(data.get("output_text"), str) and data["output_text"].strip():
+        return data["output_text"].strip()
+    steps = data.get("steps") or []
+    parts = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        if step.get("type") == "model_output":
+            for item in (step.get("content") or []):
+                if isinstance(item, dict) and item.get("text"):
+                    parts.append(str(item["text"]))
+    if parts:
+        return "".join(parts).strip()
+    outputs = data.get("outputs") or []
+    for item in reversed(outputs):
+        if isinstance(item, dict) and item.get("text"):
+            return str(item["text"]).strip()
+    return ""
+
+
+def call_gemini_chat(
+    messages: List[Dict[str, str]],
+    *,
+    model: Optional[str] = None,
+    max_tokens: int = 240,
+    timeout: int = 25,
+    stream_chunk_cb: Optional[Callable[[str], None]] = None,
+) -> Optional[str]:
+    """Call Google Gemini via Interactions API (google-genai SDK if present, else REST /v1/interactions).
+    Strictly blocked in offline mode; returns None on error so caller falls back to local Ollama."""
+    if network_permission.is_offline_mode():
+        return None
+    if get_llm_backend() == "ollama":
+        return None
+    api_key = get_gemini_api_key()
+    if not api_key:
+        return None
+
+    payload = _build_gemini_interactions_payload(
+        messages,
+        model=model,
+        max_tokens=max_tokens,
+        stream=stream_chunk_cb is not None,
+    )
+
+    try:
+        from google import genai  # type: ignore
+        client = genai.Client(api_key=api_key)
+        kwargs: Dict[str, Any] = {
+            "model": payload["model"],
+            "input": payload["input"],
+            "store": False,
+            "generation_config": payload["generation_config"],
+        }
+        if "system_instruction" in payload:
+            kwargs["system_instruction"] = payload["system_instruction"]
+        if stream_chunk_cb is not None:
+            kwargs["stream"] = True
+            full_text: List[str] = []
+            for event in client.interactions.create(**kwargs):
+                ev_type = getattr(event, "event_type", "")
+                if ev_type == "step.delta":
+                    delta = getattr(event, "delta", None)
+                    if delta is not None and getattr(delta, "type", "") == "text":
+                        chunk = getattr(delta, "text", "") or ""
+                        if chunk:
+                            full_text.append(chunk)
+                            stream_chunk_cb(chunk)
+                elif ev_type == "interaction.completed":
+                    break
+            joined = "".join(full_text).strip()
+            if joined:
+                return joined
+        else:
+            interaction = client.interactions.create(**kwargs)
+            txt = _extract_gemini_interaction_text(interaction)
+            if txt:
+                return txt
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+        "Api-Revision": GEMINI_API_REVISION,
+    }
+    endpoint = f"{GEMINI_API_BASE}?alt=sse" if stream_chunk_cb is not None else GEMINI_API_BASE
+
+    try:
+        if stream_chunk_cb is not None:
+            full_parts: List[str] = []
+            with requests.post(endpoint, headers=headers, json=payload, stream=True, timeout=timeout) as resp:
+                if resp.status_code != 200:
+                    return None
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if not raw_line:
+                        continue
+                    line = raw_line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        ev = json.loads(data_str)
+                    except Exception:
+                        continue
+                    ev_type = ev.get("event_type", "")
+                    if ev_type == "step.delta":
+                        delta = ev.get("delta") or {}
+                        if delta.get("type") == "text":
+                            chunk = delta.get("text") or ""
+                            if chunk:
+                                full_parts.append(chunk)
+                                stream_chunk_cb(chunk)
+                    elif ev_type == "interaction.completed":
+                        if not full_parts and isinstance(ev.get("interaction"), dict):
+                            txt = _extract_gemini_interaction_text(ev["interaction"])
+                            if txt:
+                                full_parts.append(txt)
+                                stream_chunk_cb(txt)
+                        break
+            joined = "".join(full_parts).strip()
+            return joined or None
+
+        resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        if resp.status_code == 200:
+            txt = _extract_gemini_interaction_text(resp.json())
+            if txt:
+                return txt
+    except Exception:
+        pass
+    return None
 
 
 def try_cloud_chat_completion(
@@ -502,13 +913,26 @@ def generate_chat(
         return url_err
 
     guard = compute_resource_guardrails()
-    model = select_runtime_llm_model(model_override or DEFAULT_MODEL, guard)
+    model = select_runtime_llm_model(model_override or get_preferred_ollama_model(), guard)
     p = persona_manager.get_persona(persona_id)
     raw_predict = p.max_tokens if p else 180
     num_predict = min(raw_predict, guard["max_predict"])
     temperature = p.temperature if p else 0.6
 
     messages = build_messages(persona_id, prompt)
+
+    if is_gemini_active():
+        gemini_reply = call_gemini_chat(
+            messages,
+            model=model_override if (model_override and "gemini" in model_override.lower()) else None,
+            max_tokens=max(num_predict, 260),
+            timeout=min(25, timeout),
+            stream_chunk_cb=stream_chunk_cb,
+        )
+        if gemini_reply:
+            memory_manager.add_turn(persona_id, "user", prompt)
+            memory_manager.add_turn(persona_id, "assistant", gemini_reply)
+            return gemini_reply
 
     if stream_chunk_cb is None:
         cloud_reply = try_cloud_chat_completion(
@@ -745,7 +1169,7 @@ def decide_action(
         messages[0]["content"] = messages[0]["content"].replace(p.system_prompt, short_persona, 1)
     messages[0]["content"] += decision_instructions
 
-    model = select_runtime_llm_model(model_override or DEFAULT_MODEL, guard)
+    model = select_runtime_llm_model(model_override or get_preferred_ollama_model(), guard)
     payload = {
         "model": model,
         "messages": messages,
@@ -759,11 +1183,20 @@ def decide_action(
         }),
     }
 
+    raw = ""
+    if is_gemini_active():
+        raw = call_gemini_chat(
+            messages,
+            max_tokens=min(260, guard["max_predict"]),
+            timeout=min(18, timeout),
+        ) or ""
+
     try:
-        resp = requests.post(OLLAMA_CHAT_URL, json=payload, timeout=timeout)
-        if resp.status_code != 200:
-            raise RuntimeError(f"Ollama returned HTTP {resp.status_code}")
-        raw = resp.json().get("message", {}).get("content", "")
+        if not raw:
+            resp = requests.post(OLLAMA_CHAT_URL, json=payload, timeout=timeout)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Ollama returned HTTP {resp.status_code}")
+            raw = resp.json().get("message", {}).get("content", "")
         parsed = _extract_json_object(raw)
         if not parsed:
             return {"mode": "chat", "tool": None, "args": {}, "reply": "", "fallback": True}
@@ -879,7 +1312,16 @@ def summarize_tool_result(
     ]
 
     guard = compute_resource_guardrails()
-    model = select_runtime_llm_model(model_override or DEFAULT_MODEL, guard, fast_call=True)
+    if is_gemini_active():
+        gemini_summary = call_gemini_chat(
+            messages,
+            max_tokens=min(140, guard["max_predict"]),
+            timeout=min(15, timeout),
+        )
+        if gemini_summary:
+            return gemini_summary
+
+    model = select_runtime_llm_model(model_override or get_preferred_ollama_model(), guard, fast_call=True)
     try:
         resp = requests.post(
             OLLAMA_CHAT_URL,

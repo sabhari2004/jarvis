@@ -120,6 +120,15 @@ Based on the platform design and iterative hardening work, JARVIS is built aroun
 3. **Screenshot Bug & Voice/LLM Reliability Fixes:**
    - Added Unicode repetition hallucination filtering and English fallback on unexpected/low-confidence Whisper language guesses; prevented diagnostic voice mentions from hijacking `handle_voice_command()`; prevented truncated mid-sentence replies across `decide_action()` and `chat_streaming()`; added `handle_audio_diagnostic()`; and kept `type ... search in browser` routing to live web search.
 
+### Phase 6 — Gemini Interactions API, Offline Llama Switching & 1s Silence Trigger
+1. **Google Gemini API Integration (Interactions API):**
+   - Added Gemini API support in `ollama_service.py` (`gemini-4-hydrogen` default; `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`; legacy model auto-normalization) via `google-genai` SDK (`client.interactions.create`) when installed and REST `POST /v1/interactions` (`Api-Revision: 2026-05-20`) with SSE streaming (`step.delta` text events) and mandatory `security_redaction.redact()` protection.
+   - Wired online Gemini reasoning and real-time `SpeechStreamer` voice streaming into `jarvis.py` (`chat_streaming`, `decide_action`, `summarize_tool_result`, `get_runtime_stack_summary`) and added the Brain & Network controls (`#btn-net`, `AUTO`/`GEMINI`/`LLAMA`, model selectors, API key input) inside the HUD.
+2. **Effective Offline Llama / Ollama Fallback:**
+   - Switching to offline mode (`offline mode`, `switch it to offline`, `use llama`, `use ollama`, or `#btn-net`) locks outbound cloud requests via `network_permission.set_offline_lock(True)`, pre-warms the local Ollama model (`llama3.2:3b` / `llama3.2:1b` / installed tags) in the background, and automatically falls back to local Ollama on any cloud error.
+3. **1-Second End-of-Speech Silence Trigger:**
+   - Tuned `record_audio()` (`silence_seconds=0.80` default), `run_jarvis_backend()` (`0.75s` live/standard, `0.85s` dictation), and FasterWhisper Silero VAD (`min_silence_duration_ms=500`, `speech_pad_ms=180`) so ~0.8s–1.0s of silence after speaking immediately submits the input while preserving soft-syllable hysteresis.
+
 ---
 
 ## 6. Quick Start & Verification
@@ -128,6 +137,6 @@ Based on the platform design and iterative hardening work, JARVIS is built aroun
 # Run JARVIS desktop assistant
 ./run_jarvis.sh
 
-# Run full unit test suite (97 tests)
+# Run full unit test suite (99 tests)
 venv/bin/python -m unittest discover -s tests -v
 ```

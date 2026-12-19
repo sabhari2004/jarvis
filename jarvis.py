@@ -670,7 +670,7 @@ HTML_GUI = r"""<!DOCTYPE html>
 
     /* Compact Modes & Personas popover */
     #modes-drawer {
-        top: 54px; right: 14px; width: min(320px, 90vw);
+        top: 54px; right: 14px; width: min(335px, 92vw); max-height: calc(100vh - 180px); overflow-y: auto;
         background: rgba(6,5,4,.94); border: 1px solid hsl(var(--h), var(--s), 40%);
         padding: 10px 12px; display: none; z-index: 7; border-radius: 3px;
         box-shadow: 0 8px 28px rgba(0,0,0,.75);
@@ -681,6 +681,13 @@ HTML_GUI = r"""<!DOCTYPE html>
     .drawer-lbl { font-size: 9px; letter-spacing: 1.8px; opacity: .7; margin-bottom: 5px; text-transform: uppercase; }
     .pill-grid { display: flex; flex-wrap: wrap; gap: 5px; }
     .pill-grid .btn { flex: 1 1 auto; text-align: center; padding: 4px 7px; font-size: 10px; }
+    .drawer-row { display: flex; gap: 5px; align-items: center; margin-top: 5px; }
+    .drawer-input {
+        flex: 1; min-width: 0; background: rgba(0,0,0,.62); border: 1px solid hsla(var(--h), var(--s), 42%, .65);
+        color: #fff; padding: 4px 7px; font: inherit; font-size: 10px; outline: none; border-radius: 2px;
+        user-select: text;
+    }
+    .drawer-input:focus { border-color: #66d9ff; }
 
     /* Compact Daily Chat History Drawer */
     #log-drawer {
@@ -802,6 +809,7 @@ HTML_GUI = r"""<!DOCTYPE html>
         <button class="btn" id="btn-mic" title="Toggle Voice Mic">MIC: ON</button>
         <button class="btn" id="btn-modes" title="Modes & Personas">MODES</button>
         <button class="btn" id="btn-log" title="Daily Chat History">CHATS</button>
+        <button class="btn" id="btn-net" title="Toggle Gemini Online / Llama Offline">OFFLINE</button>
         <button class="btn access" id="btn-access" data-level="LOCKED">LOCKED</button>
     </div>
 </div>
@@ -814,6 +822,30 @@ HTML_GUI = r"""<!DOCTYPE html>
             <button class="btn" id="btn-type" title="Offline Voice Dictation">TYPE: OFF</button>
             <button class="btn" id="btn-quiet" title="Quiet Mode (Mute Voice Output)">QUIET: OFF</button>
             <button class="btn" id="btn-compact" title="Compact HUD Layout">COMPACT: OFF</button>
+        </div>
+    </div>
+    <div class="drawer-sec">
+        <div class="drawer-lbl">Brain &amp; Network (Gemini / Llama)</div>
+        <div class="pill-grid">
+            <button class="btn backend-pill" data-backend="auto" title="Gemini Online when connected, Llama Offline fallback">AUTO</button>
+            <button class="btn backend-pill" data-backend="gemini" title="Prefer Gemini API online">GEMINI</button>
+            <button class="btn backend-pill" data-backend="ollama" title="Force Local Llama / Ollama">LLAMA</button>
+        </div>
+        <div class="drawer-row">
+            <select id="gemini-model-sel" class="drawer-input" title="Gemini 4 / 3.5 Model">
+                <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+                <option value="gemini-4-neon">gemini-4-neon</option>
+                <option value="gemini-4-carbon">gemini-4-carbon</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+            </select>
+            <select id="ollama-model-sel" class="drawer-input" title="Local Offline Llama / Ollama Model">
+                <option value="llama3.2:3b">llama3.2:3b</option>
+                <option value="llama3.2:1b">llama3.2:1b</option>
+            </select>
+        </div>
+        <div class="drawer-row">
+            <input id="gemini-key-inp" class="drawer-input" type="password" placeholder="Gemini API key (AIza...)" autocomplete="off">
+            <button class="btn" id="btn-gemini-save" title="Save Gemini Key &amp; Model">SAVE</button>
         </div>
     </div>
     <div class="drawer-sec">
@@ -1282,6 +1314,46 @@ HTML_GUI = r"""<!DOCTYPE html>
         const btn = $('btn-access');
         if (btn) { btn.dataset.level = level; btn.innerText = level; }
     };
+    window.setNetState = function (offline) {
+        const b = $('btn-net');
+        if (!b) return;
+        const off = Boolean(offline);
+        b.innerText = off ? 'OFFLINE' : 'ONLINE';
+        b.style.borderColor = off ? '#ffd76a' : '#58e07a';
+        b.style.color = off ? '#ffd76a' : '#58e07a';
+    };
+    window.setGeminiState = function (st) {
+        if (!st || typeof st !== 'object') return;
+        const backend = String(st.llm_backend || 'auto').toLowerCase();
+        document.querySelectorAll('.backend-pill').forEach(function (btn) {
+            btn.classList.toggle('active', btn.dataset.backend === backend);
+        });
+        const gSel = $('gemini-model-sel');
+        if (gSel && st.gemini_model) gSel.value = st.gemini_model;
+        const oSel = $('ollama-model-sel');
+        if (oSel) {
+            const avail = Array.isArray(st.available_ollama) && st.available_ollama.length
+                ? st.available_ollama
+                : [st.ollama_model || 'llama3.2:3b', 'llama3.2:1b'];
+            const uniq = [];
+            avail.forEach(function (m) { if (m && uniq.indexOf(m) === -1) uniq.push(m); });
+            if (st.ollama_model && uniq.indexOf(st.ollama_model) === -1) uniq.unshift(st.ollama_model);
+            oSel.innerHTML = '';
+            uniq.forEach(function (m) {
+                const opt = document.createElement('option');
+                opt.value = m;
+                opt.innerText = m;
+                oSel.appendChild(opt);
+            });
+            if (st.ollama_model) oSel.value = st.ollama_model;
+        }
+        const keyInp = $('gemini-key-inp');
+        if (keyInp) {
+            keyInp.placeholder = st.has_api_key ? 'Gemini key saved (enter new to replace)' : 'Gemini API key (AIza...)';
+        }
+        if (typeof st.offline === 'boolean') window.setNetState(st.offline);
+        if (st.active_label) window.setModel(st.active_label);
+    };
     window.setColorsVisible = function (on) {};
 
     /* ------------------------------------------------------------ colors */
@@ -1386,7 +1458,34 @@ HTML_GUI = r"""<!DOCTYPE html>
     $('btn-save-chat').onclick = function () { api('export_chat'); };
     $('btn-clear-chat').onclick = function () { api('clear_chat', false); };
     $('btn-access').onclick = function () { api('cycle_access'); };
+    $('btn-net').onclick = function () { api('toggle_offline_mode'); };
     $('btn-persona').onclick = function () { api('cycle_persona'); };
+    document.querySelectorAll('.backend-pill').forEach(function (btn) {
+        btn.onclick = function () {
+            const gSel = $('gemini-model-sel'), oSel = $('ollama-model-sel');
+            api('save_gemini_settings', '', gSel ? gSel.value : '', btn.dataset.backend, oSel ? oSel.value : '');
+        };
+    });
+    if ($('gemini-model-sel')) {
+        $('gemini-model-sel').onchange = function () {
+            const oSel = $('ollama-model-sel');
+            api('save_gemini_settings', '', $('gemini-model-sel').value, '', oSel ? oSel.value : '');
+        };
+    }
+    if ($('ollama-model-sel')) {
+        $('ollama-model-sel').onchange = function () {
+            const gSel = $('gemini-model-sel');
+            api('save_gemini_settings', '', gSel ? gSel.value : '', '', $('ollama-model-sel').value);
+        };
+    }
+    if ($('btn-gemini-save')) {
+        $('btn-gemini-save').onclick = function () {
+            const inp = $('gemini-key-inp'), gSel = $('gemini-model-sel'), oSel = $('ollama-model-sel');
+            const keyVal = inp ? inp.value.trim() : '';
+            api('save_gemini_settings', keyVal, gSel ? gSel.value : '', 'auto', oSel ? oSel.value : '');
+            if (inp) inp.value = '';
+        };
+    }
     document.querySelectorAll('.mode-pill').forEach(function (btn) {
         btn.onclick = function () { api('set_mode', btn.dataset.mode); };
     });
@@ -1720,14 +1819,14 @@ def _play_beep():
 def record_audio(
     mic_stream,
     max_seconds=25,
-    silence_seconds=1.15,
+    silence_seconds=0.80,
     start_timeout=8.0,
     return_array=False,
     pre_roll_ms=300,
     on_capture_stop=None,
     initial_frames=None,
 ):
-    """Record until the speaker finishes talking (~1.15s trailing silence default),
+    """Record until the speaker finishes talking (~0.8s–1.0s trailing silence default),
     using continuation hysteresis so softer trailing syllables never cut mid-sentence."""
     if not initial_frames:
         flush_mic(mic_stream)
@@ -4153,8 +4252,33 @@ def fast_path_media_intent(command):
 
 SENTENCE_END = re.compile(r"(.+?[.!?\u2026])\s+", re.S)
 
+def get_brain_status_payload():
+    """Return non-secret Gemini/Ollama status payload for the HUD."""
+    avail_ollama = []
+    try:
+        avail_ollama = ollama_service.list_local_ollama_models(timeout=1.2)
+    except Exception:
+        avail_ollama = [ollama_service.get_preferred_ollama_model()]
+    return {
+        "has_api_key": ollama_service.has_gemini_api_key(),
+        "gemini_model": ollama_service.get_gemini_model(),
+        "llm_backend": ollama_service.get_llm_backend(),
+        "ollama_model": ollama_service.get_preferred_ollama_model(),
+        "available_ollama": avail_ollama,
+        "offline": network_permission.is_offline_mode(),
+        "gemini_active": ollama_service.is_gemini_active(),
+        "active_label": ollama_service.active_llm_label(),
+    }
+
+
+def push_llm_status():
+    """Sync active Gemini/Llama brain & online/offline status to the HUD."""
+    st = get_brain_status_payload()
+    ui_eval(f"if (typeof setGeminiState === 'function') setGeminiState({json.dumps(st)});")
+
+
 def get_runtime_stack_summary():
-    """Return an accurate plain-text summary of the active local LLM, STT, and TTS models."""
+    """Return an accurate plain-text summary of the active Gemini / local Ollama, STT, and TTS stack."""
     try:
         prof = _VOICE_SESSION.resolve_runtime_stt_profile(
             WHISPER_MODEL, WHISPER_DEVICE, WHISPER_COMPUTE, WHISPER_THREADS, WHISPER_BEAM
@@ -4162,11 +4286,19 @@ def get_runtime_stack_summary():
         stt_desc = f"{prof['model']} ({prof['compute_type']} on {prof['device']})" if prof["model"] == WHISPER_MODEL else f"{prof['model']} ({prof['compute_type']} on {prof['device']}, default {WHISPER_MODEL})"
     except Exception:
         stt_desc = f"{WHISPER_MODEL} ({WHISPER_COMPUTE} on {WHISPER_DEVICE})"
+    pref_ollama = ollama_service.get_preferred_ollama_model()
     try:
-        eff_llm = ollama_service.select_runtime_llm_model(OLLAMA_MODEL)
-        llm_desc = eff_llm if eff_llm == OLLAMA_MODEL else f"{eff_llm} (fallback from {OLLAMA_MODEL})"
+        eff_llm = ollama_service.select_runtime_llm_model(pref_ollama)
+        llm_desc = eff_llm if eff_llm == pref_ollama else f"{eff_llm} (fallback from {pref_ollama})"
     except Exception:
-        llm_desc = OLLAMA_MODEL
+        llm_desc = pref_ollama
+    if ollama_service.is_gemini_active():
+        return (
+            f"I'm running {ollama_service.get_gemini_model()} online via the Gemini API for reasoning, "
+            f"with {llm_desc} on local Ollama ready for offline mode, "
+            f"Whisper {stt_desc} for speech recognition, "
+            f"and Piper {current_voice()} for voice synthesis."
+        )
     return (
         f"I'm running {llm_desc} locally through Ollama for reasoning, "
         f"Whisper {stt_desc} for speech recognition, "
@@ -4328,8 +4460,9 @@ def chat_streaming(window, *, fast_mode=False, target_lang=None):
         fast_mode = True
     eff_lang = (target_lang or "en").strip().lower()
     guard = ollama_service.compute_resource_guardrails()
+    pref_ollama = ollama_service.get_preferred_ollama_model()
     active_model = ollama_service.select_runtime_llm_model(
-        OLLAMA_MODEL, guard, fast_call=fast_mode
+        pref_ollama, guard, fast_call=fast_mode
     )
     base = 140 if fast_mode else 420
     if current_personality() in ("coder", "study"):
@@ -4383,6 +4516,48 @@ def chat_streaming(window, *, fast_mode=False, target_lang=None):
             lang_code=None if eff_lang in ("en", "tanglish") else eff_lang,
         )
     try:
+        if ollama_service.is_gemini_active():
+            def _on_gemini_piece(piece):
+                nonlocal full, speaking
+                if streamer.interrupted or not piece:
+                    return
+                full += piece
+                ui_stream(window, _clean_stream_display(full))
+                if not speaking and not quiet:
+                    ui_status(window, "Speaking...")
+                    speaking = True
+                streamer.feed(piece)
+
+            gemini_out = ollama_service.call_gemini_chat(
+                send_msgs,
+                max_tokens=max(num_predict, 260),
+                timeout=timeout,
+                stream_chunk_cb=_on_gemini_piece,
+            )
+            if (gemini_out or full.strip()) and not streamer.interrupted:
+                if not full.strip() and gemini_out:
+                    _on_gemini_piece(gemini_out)
+                streamer.flush()
+                speech_finished = streamer.wait(timeout=45.0)
+                stream_error = getattr(streamer, "error", None)
+                if isinstance(stream_error, str) and stream_error:
+                    tts_error = stream_error
+                    print(f"[Voice] {stream_error}")
+                elif not speech_finished and not streamer.interrupted:
+                    tts_error = "Speech playback did not finish before the 45-second timeout."
+                    print(f"[Voice] {tts_error}")
+                if not tts_error and not streamer.interrupted and full.strip():
+                    _record_tts_spoken(_clean_stream_display(full))
+                    time.sleep(TTS_COOLDOWN)
+                clean_gemini = _clean_stream_display(full or gemini_out)
+                if clean_gemini and ollama_service.is_fake_action_roleplay(clean_gemini):
+                    clean_gemini = "I cannot pretend to open or navigate to folders without executing a real command. Please tell me the exact app, URL, or folder name you want me to open."
+                print(f"JARVIS (Gemini): {clean_gemini}")
+                return clean_gemini
+            if streamer.interrupted:
+                return _clean_stream_display(full)
+            full = ""
+
         with requests.post(
             OLLAMA_URL,
             json={
@@ -5481,8 +5656,16 @@ def load_perms():
 
 def save_perms(p):
     _write_json(PERMS_PATH, p)
-    network_permission.set_offline_lock(not bool(p.get("shell", False)))
+    cfg = _read_json(CONFIG_PATH, {})
+    explicit_off = cfg.get("offline_mode")
+    if not bool(p.get("shell", False)):
+        network_permission.set_offline_lock(True)
+    elif explicit_off is not None:
+        network_permission.set_offline_lock(bool(explicit_off))
+    else:
+        network_permission.set_offline_lock(False)
     push_access()
+    push_llm_status()
 
 
 def access_level():
@@ -6214,6 +6397,161 @@ _COMPACT_OFF_RE = re.compile(
 )
 
 
+_OFFLINE_SWITCH_RE = re.compile(
+    r"^(?:(?:hey\s+jarvis|jarvis|please|can\s+you)\s+)*(?:(?:switch|go|turn|change|set|run)(?:\s+it)?\s+(?:to\s+|into\s+)?)?(?:offline(?:\s+mode)?|local\s+(?:mode|ai|model|brain)|ollama\s+mode)(?:\s+on)?$",
+    re.I,
+)
+_ONLINE_SWITCH_RE = re.compile(
+    r"^(?:(?:hey\s+jarvis|jarvis|please|can\s+you)\s+)*(?:(?:switch|go|turn|change|set|use)(?:\s+it)?\s+(?:to\s+|into\s+)?)?(?:online(?:\s+mode)?|gemini(?:\s+mode|\s+api)?|cloud\s+ai)(?:\s+on)?$",
+    re.I,
+)
+_USE_LLAMA_RE = re.compile(
+    r"^(?:(?:hey\s+jarvis|jarvis|please|can\s+you)\s+)*(?:(?:use|switch(?:\s+it)?\s+to|enable|run)\s+)(?:the\s+)?(?:llama|local\s+llama|ollama)(?:\s+([a-z0-9.:_-]+))?(?:\s+mode|\s+model)?$",
+    re.I,
+)
+_GEMINI_MODEL_RE = re.compile(
+    r"^(?:(?:hey\s+jarvis|jarvis|please)\s+)*(?:(?:use|switch\s+(?:gemini\s+)?(?:to|model\s+to)?|set\s+gemini\s+model(?:\s+to)?)\s+)(gemini[- ]?(?:(?:4[- ]?)?(?:hydrogen|neon|carbon)|3\.?5[- ]?flash[- ]?lite|flash[- ]?lite)|hydrogen|neon|carbon|flash[- ]?lite|lite)$",
+    re.I,
+)
+_LIST_MODELS_RE = re.compile(
+    r"^(?:(?:hey\s+jarvis|jarvis|please)\s+)*(?:list|show|what\s+are\s+(?:the\s+)?)(?:local\s+|available\s+|ollama\s+|gemini\s+)?models\??$",
+    re.I,
+)
+_SWITCH_LOCAL_MODEL_RE = re.compile(
+    r"^(?:(?:hey\s+jarvis|jarvis|please)\s+)*(?:use|switch\s+(?:model\s+)?to|set\s+(?:local\s+)?model\s+to)\s+([a-z0-9._-]+(?::[a-z0-9._-]+)?)$",
+    re.I,
+)
+_SET_GEMINI_KEY_RE = re.compile(
+    r"^(?:(?:hey\s+jarvis|jarvis|please)\s+)*(?:set\s+|add\s+|save\s+|update\s+)?gemini\s+(?:api\s+)?key\s*(?:is|to|=|:)?\s*(\S+)$",
+    re.I,
+)
+
+
+def _persist_offline_mode(offline: bool) -> None:
+    cfg = _read_json(CONFIG_PATH, {})
+    cfg["offline_mode"] = bool(offline)
+    _write_json(CONFIG_PATH, cfg)
+    network_permission.set_offline_lock(bool(offline))
+
+
+def _resolve_installed_ollama_model(token: str) -> str:
+    """Match shorthand like '1b' or '3b' or exact tag to an installed Ollama model."""
+    t = str(token or "").strip().lower()
+    installed = ollama_service.list_local_ollama_models(timeout=1.5)
+    for m in installed:
+        if m.lower() == t:
+            return m
+    for m in installed:
+        if t in m.lower():
+            return m
+    if t in ("1b", "llama1b", "fast"):
+        return "llama3.2:1b"
+    if t in ("3b", "llama3b", "llama", "llama3.2"):
+        return "llama3.2:3b"
+    return token.strip()
+
+
+def handle_brain_network_command(window, norm, raw_command=""):
+    """Handle online Gemini API, offline Llama/Ollama switching, model selection, and key updates."""
+    raw = (raw_command or norm or "").strip()
+
+    m_key = _SET_GEMINI_KEY_RE.match(raw)
+    if m_key:
+        candidate = m_key.group(1).strip().strip("'\"")
+        if len(candidate) < 16:
+            respond(window, "That does not look like a valid Gemini API key. Open Modes to paste your key safely.", "Standby", log=False)
+            return True
+        ollama_service.set_gemini_config(api_key=candidate, backend="auto")
+        _persist_offline_mode(False)
+        push_llm_status()
+        respond(
+            window,
+            f"Gemini API key saved securely and online mode is enabled with {ollama_service.get_gemini_model()}.",
+            "Standby",
+            log=False,
+        )
+        return True
+
+    if _LIST_MODELS_RE.match(norm or ""):
+        local_models = ollama_service.list_local_ollama_models(timeout=1.8)
+        msg = (
+            f"Online Gemini models: {', '.join(ollama_service.GEMINI_SUPPORTED_MODELS)}. "
+            f"Local Ollama models: {', '.join(local_models)}. "
+            f"Active right now: {ollama_service.active_llm_label()}."
+        )
+        respond(window, msg, "Standby", log=False)
+        return True
+
+    m_gem = _GEMINI_MODEL_RE.match(norm or "") or _GEMINI_MODEL_RE.match(raw)
+    if m_gem:
+        chosen = ollama_service.normalize_gemini_model(m_gem.group(1).replace(" ", "-"))
+        ollama_service.set_gemini_config(model=chosen, backend="auto")
+        if ollama_service.has_gemini_api_key():
+            _persist_offline_mode(False)
+            push_llm_status()
+            respond(window, f"Switched Gemini model to {chosen}.", "Standby", log=False)
+        else:
+            push_llm_status()
+            respond(window, f"Set Gemini model to {chosen}. Add your Gemini API key in Modes to activate online mode.", "Standby", log=False)
+        return True
+
+    m_llama = _USE_LLAMA_RE.match(norm or "")
+    if m_llama or _OFFLINE_SWITCH_RE.match(norm or ""):
+        sub_tok = m_llama.group(1) if (m_llama and m_llama.group(1)) else None
+        target_ollama = _resolve_installed_ollama_model(sub_tok) if sub_tok else ollama_service.get_preferred_ollama_model()
+        _persist_offline_mode(True)
+        backend_val = "ollama" if m_llama else "auto"
+        ollama_service.set_gemini_config(backend=backend_val, ollama_model=target_ollama)
+        threading.Thread(target=ollama_service.warm_local_ollama, args=(target_ollama,), daemon=True).start()
+        push_llm_status()
+        respond(
+            window,
+            f"Offline mode active. Switched brain to local Ollama {target_ollama}. All cloud calls are blocked.",
+            "Standby",
+            log=False,
+        )
+        return True
+
+    if _ONLINE_SWITCH_RE.match(norm or ""):
+        ollama_service.set_gemini_config(backend="auto")
+        _persist_offline_mode(False)
+        push_llm_status()
+        if ollama_service.has_gemini_api_key():
+            respond(
+                window,
+                f"Online mode active. Using {ollama_service.get_gemini_model()} via Gemini API, with local Llama ready as fallback.",
+                "Standby",
+                log=False,
+            )
+        else:
+            respond(
+                window,
+                "Online mode enabled, but no Gemini API key is saved yet. Open Modes to add your Gemini API key, so I'm using local Llama for now.",
+                "Standby",
+                log=False,
+            )
+        return True
+
+    m_loc = _SWITCH_LOCAL_MODEL_RE.match(raw) or _SWITCH_LOCAL_MODEL_RE.match(norm or "")
+    if m_loc:
+        tok = m_loc.group(1).strip()
+        if tok.lower() not in ("auto", "default", "buddy", "coder", "study", "fast", "jarvis", "friday", "karen", "edith"):
+            if "gemini" in tok.lower() or tok.lower() in ("hydrogen", "neon", "carbon", "flash-lite", "lite"):
+                chosen_g = ollama_service.normalize_gemini_model(tok)
+                ollama_service.set_gemini_config(model=chosen_g, backend="auto")
+                push_llm_status()
+                respond(window, f"Switched Gemini model to {chosen_g}.", "Standby", log=False)
+                return True
+            target_m = _resolve_installed_ollama_model(tok)
+            ollama_service.set_gemini_config(ollama_model=target_m)
+            threading.Thread(target=ollama_service.warm_local_ollama, args=(target_m,), daemon=True).start()
+            push_llm_status()
+            respond(window, f"Local Ollama model set to {target_m}.", "Standby", log=False)
+            return True
+
+    return False
+
+
 def handle_mode_command(window, norm):
     """Handle operational UI/audio modes: quiet mode & compact HUD mode."""
     if _QUIET_ON_RE.match(norm or ""):
@@ -6309,6 +6647,47 @@ class Api:
     def toggle_compact_mode(self):
         enabled = set_compact_mode(not compact_mode_on())
         return enabled
+
+    def toggle_offline_mode(self):
+        new_offline = not network_permission.is_offline_mode()
+        _persist_offline_mode(new_offline)
+        if not new_offline and ollama_service.get_llm_backend() == "ollama":
+            ollama_service.set_gemini_config(backend="auto")
+        if new_offline:
+            threading.Thread(target=ollama_service.warm_local_ollama, daemon=True).start()
+        push_llm_status()
+        if WINDOW is not None:
+            if new_offline:
+                ui_message(WINDOW, "jarvis", f"Offline mode ON — using local {ollama_service.get_preferred_ollama_model()} on Ollama.")
+            elif ollama_service.has_gemini_api_key():
+                ui_message(WINDOW, "jarvis", f"Online mode ON — using Gemini {ollama_service.get_gemini_model()}.")
+            else:
+                ui_message(WINDOW, "jarvis", "Online mode ON — add a Gemini API key in MODES to enable Gemini, or keep using local Llama.")
+        return new_offline
+
+    def save_gemini_settings(self, api_key="", gemini_model="", backend="", ollama_model=""):
+        had_new_key = bool(str(api_key or "").strip())
+        res = ollama_service.set_gemini_config(
+            api_key=(str(api_key).strip() if had_new_key else None),
+            model=(str(gemini_model).strip() if str(gemini_model or "").strip() else None),
+            backend=(str(backend).strip() if str(backend or "").strip() else None),
+            ollama_model=(str(ollama_model).strip() if str(ollama_model or "").strip() else None),
+        )
+        if backend == "ollama":
+            _persist_offline_mode(True)
+            threading.Thread(target=ollama_service.warm_local_ollama, args=(res["ollama_model"],), daemon=True).start()
+        elif had_new_key or backend == "gemini":
+            _persist_offline_mode(False)
+        elif str(ollama_model or "").strip() and network_permission.is_offline_mode():
+            threading.Thread(target=ollama_service.warm_local_ollama, args=(res["ollama_model"],), daemon=True).start()
+        push_llm_status()
+        if WINDOW is not None:
+            ui_message(WINDOW, "jarvis", f"Brain updated: {ollama_service.active_llm_label()}")
+        return get_brain_status_payload()
+
+    def refresh_brain_status(self):
+        push_llm_status()
+        return get_brain_status_payload()
 
     def set_mode(self, mode_name):
         m = (mode_name or "").strip().lower()
@@ -6532,7 +6911,8 @@ def ui_init(window):
     set_quiet_mode(bool(cfg.get("quiet_mode", False)), persist=False)
     set_compact_mode(bool(cfg.get("compact_mode", False)), persist=False)
     refresh_system_prompt()
-    network_permission.set_offline_lock(access_level() != "FULL")
+    saved_offline = cfg.get("offline_mode")
+    network_permission.set_offline_lock((access_level() != "FULL") if saved_offline is None else bool(saved_offline))
     ui_eval(f"if (typeof setCallState === 'function') setCallState({json.dumps(call_mode_on())});")
     ui_eval(f"if (typeof setSkydiveState === 'function') setSkydiveState({json.dumps(skydive_watch_on())});")
     ui_eval(f"if (typeof setModeState === 'function') setModeState({json.dumps(current_personality())});")
@@ -6542,10 +6922,11 @@ def ui_init(window):
     push_chat_sessions()
     ui_eval(
         f"setPersona({json.dumps(persona_manager.get_active_persona().name)}); "
-        f"setModel({json.dumps(OLLAMA_MODEL)}); "
+        f"setModel({json.dumps(ollama_service.active_llm_label())}); "
         f"setMicState({json.dumps(is_mic_muted())}); "
         f"if (typeof setTypingState === 'function') setTypingState({json.dumps(typing_mode_on())});"
     )
+    push_llm_status()
 
 
 def process_command(command, window, source="voice"):
@@ -6711,6 +7092,9 @@ def _process_command(command, window, source="voice"):
         return
 
     if handle_mode_command(window, norm):
+        return
+
+    if handle_brain_network_command(window, norm, command):
         return
 
     if handle_audio_diagnostic(window, norm):
@@ -6962,7 +7346,7 @@ def _process_command(command, window, source="voice"):
                         ui_message(window, "jarvis", f"[{tool_name}] {tool_res.get('message', 'Completed.')}")
                     else:
                         ui_message(window, "jarvis", f"[{tool_name}]\n{out_str[:800]}")
-                reply = ollama_service.summarize_tool_result("jarvis", user_query, tool_name, tool_res, model_override=OLLAMA_MODEL)
+                reply = ollama_service.summarize_tool_result("jarvis", user_query, tool_name, tool_res, model_override=ollama_service.get_preferred_ollama_model())
                 chat_memory.append({"role": "user", "content": user_query})
                 chat_memory.append({"role": "assistant", "content": reply})
                 mem_add_turn("user", user_query)
@@ -7055,7 +7439,7 @@ def load_whisper():
 def _warm_brain():
     """Pre-load the optimal Ollama model onto RTX GPU respecting Victus 15 RAM/VRAM guardrails."""
     guard = ollama_service.compute_resource_guardrails()
-    active_model = ollama_service.select_runtime_llm_model(OLLAMA_MODEL, guard, fast_call=False)
+    active_model = ollama_service.select_runtime_llm_model(ollama_service.get_preferred_ollama_model(), guard, fast_call=False)
     opts = ollama_service._gpu_ollama_options(guard, {"num_ctx": guard["num_ctx"]})
     try:
         requests.post(
@@ -7127,7 +7511,7 @@ def transcribe_audio(whisper_model, audio_input, beam_size=None):
         beam_size=beam,                   # beam_size=2 for multilingual small int8
         best_of=1,
         vad_filter=True,
-        vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 800, "speech_pad_ms": 280},
+        vad_parameters={"threshold": 0.38, "min_silence_duration_ms": 500, "speech_pad_ms": 180},
         condition_on_previous_text=False,
         initial_prompt=WHISPER_PROMPT,
         hotwords=WHISPER_HOTWORDS,
@@ -7524,7 +7908,7 @@ def run_jarvis_backend(window):
                 while voice_manager.is_speaking():
                     time.sleep(0.05)
                     flush_mic(mic_stream)
-                _sil   = 1.25 if typing_mode_on() else 1.15
+                _sil   = 0.85 if typing_mode_on() else 0.75
                 _max_s = 25
                 _rt_prof = _VOICE_SESSION.resolve_runtime_stt_profile(
                     WHISPER_MODEL, WHISPER_DEVICE, WHISPER_COMPUTE, WHISPER_THREADS, WHISPER_BEAM
@@ -7535,7 +7919,7 @@ def run_jarvis_backend(window):
                     mic_stream,
                     max_seconds=_max_s,
                     silence_seconds=_sil,
-                    start_timeout=4.5 if call_mode_on() else (7.5 if turn > 1 else 6.0),
+                    start_timeout=4.0 if call_mode_on() else (6.5 if turn > 1 else 5.0),
                     return_array=True,
                     pre_roll_ms=320,
                     on_capture_stop=lambda: ui_status(window, "TRANSCRIBING"),

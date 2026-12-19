@@ -339,6 +339,158 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
         self.assertIn("Mozilla Firefox", desk_resp.call_args[0][1])
         self.assertNotIn("edge", desk_resp.call_args[0][1].lower())
 
+    def test_gemini_interactions_api_offline_llama_and_1s_silence_trigger(self):
+        import inspect
+        import jarvis
+        import ollama_service
+        import network_permission
+        import persona_manager
+
+        orig_offline = network_permission.is_offline_mode()
+        orig_env = {k: os.environ.get(k) for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "JARVIS_GEMINI_MODEL", "JARVIS_LLM_BACKEND")}
+        try:
+            with patch.object(persona_manager, "get_config_dir", return_value=self.tmpdir.name), \
+                 patch.object(jarvis, "CONFIG_PATH", os.path.join(self.tmpdir.name, "jarvis_cfg.json")), \
+                 patch.object(ollama_service, "_config_file_candidates", return_value=[os.path.join(self.tmpdir.name, "cfg.json")]):
+
+                # 1) Model normalization upgrades legacy/alias strings to current Gemini 4 / 3.5 models
+                self.assertEqual(ollama_service.normalize_gemini_model(None), "gemini-4-hydrogen")
+                self.assertEqual(ollama_service.normalize_gemini_model("gemini-2.5-flash"), "gemini-4-hydrogen")
+                self.assertEqual(ollama_service.normalize_gemini_model("gemini-1.5-pro"), "gemini-4-hydrogen")
+                self.assertEqual(ollama_service.normalize_gemini_model("neon"), "gemini-4-neon")
+                self.assertEqual(ollama_service.normalize_gemini_model("carbon"), "gemini-4-carbon")
+                self.assertEqual(ollama_service.normalize_gemini_model("flash-lite"), "gemini-3.5-flash-lite")
+
+                # 2) Configure Gemini API key in isolated config & enable online mode
+                ollama_service.set_gemini_config(
+                    api_key="AIzaSyDummyTestKey12345678901234567890",
+                    model="gemini-4-hydrogen",
+                    backend="auto",
+                    ollama_model="llama3.2:3b",
+                )
+                network_permission.set_offline_lock(False)
+                self.assertTrue(ollama_service.is_gemini_active())
+
+                # 3) Interactions API REST unary + secret redaction + Api-Revision header check
+                captured = {}
+                fake_resp = MagicMock(status_code=200)
+                fake_resp.json.return_value = {
+                    "id": "int_1",
+                    "status": "completed",
+                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "Hello from Gemini 4."}]}],
+                }
+                def _fake_post(url, headers=None, json=None, stream=False, timeout=20):
+                    captured["url"] = url
+                    captured["headers"] = headers
+                    captured["json"] = json
+                    return fake_resp
+
+                with patch.dict("sys.modules", {"google": None}), \
+                     patch("ollama_service.requests.post", side_effect=_fake_post):
+                    out = ollama_service.call_gemini_chat([
+                        {"role": "system", "content": "Be concise."},
+                        {"role": "user", "content": "My key is AIzaSyDummySecret1234567890123456789012"},
+                    ])
+                self.assertEqual(out, "Hello from Gemini 4.")
+                self.assertEqual(captured["url"], "https://generativelanguage.googleapis.com/v1/interactions")
+                self.assertEqual(captured["headers"]["Api-Revision"], "2026-05-20")
+                self.assertEqual(captured["json"]["model"], "gemini-4-hydrogen")
+                sent_user = captured["json"]["input"][0]["content"][0]["text"]
+                self.assertNotIn("AIzaSyDummySecret", sent_user)
+                self.assertIn("[hidden]", sent_user)
+
+                # 4) Interactions API SSE streaming parses step.delta text events
+                sse_lines = [
+                    'data: {"event_type":"step.start","type":"model_output"}',
+                    'data: {"event_type":"step.delta","delta":{"type":"text","text":"Fast "}}',
+                    'data: {"event_type":"step.delta","delta":{"type":"text","text":"reply."}}',
+                    'data: {"event_type":"interaction.completed"}',
+                ]
+                sse_resp = MagicMock(status_code=200)
+                sse_resp.iter_lines.return_value = sse_lines
+                sse_ctx = MagicMock()
+                sse_ctx.__enter__.return_value = sse_resp
+                sse_ctx.__exit__.return_value = False
+                streamed = []
+                with patch.dict("sys.modules", {"google": None}), \
+                     patch("ollama_service.requests.post", return_value=sse_ctx):
+                    s_out = ollama_service.call_gemini_chat(
+                        [{"role": "user", "content": "hi"}],
+                        stream_chunk_cb=streamed.append,
+                    )
+                self.assertEqual(s_out, "Fast reply.")
+                self.assertEqual(streamed, ["Fast ", "reply."])
+
+                # 5) Switching to offline / Llama blocks all Gemini HTTP calls and falls back to Ollama
+                fake_win = MagicMock()
+                with patch("jarvis.respond") as sw_resp, \
+                     patch("jarvis.ui_eval"), \
+                     patch("ollama_service.warm_local_ollama", return_value=True):
+                    handled_off = jarvis.handle_brain_network_command(
+                        fake_win,
+                        "switch it to offline and use llama",
+                        "switch it to offline and use llama",
+                    )
+                    # Also test exact phrase from user: "switch it to offline" and "use llama"
+                    handled_off = jarvis.handle_brain_network_command(fake_win, "switch it to offline", "switch it to offline")
+                    handled_llama = jarvis.handle_brain_network_command(fake_win, "use llama", "use llama")
+                self.assertTrue(handled_off)
+                self.assertTrue(handled_llama)
+                self.assertTrue(network_permission.is_offline_mode())
+                self.assertFalse(ollama_service.is_gemini_active())
+
+                with patch("ollama_service.requests.post") as post_mock:
+                    post_mock.return_value = MagicMock(
+                        status_code=200,
+                        json=lambda: {"message": {"content": "Offline Llama reply."}},
+                    )
+                    chat_out = ollama_service.generate_chat("jarvis", "hi offline")
+                self.assertEqual(chat_out, "Offline Llama reply.")
+                # Must hit local Ollama only, never generativelanguage.googleapis.com
+                self.assertTrue(all("googleapis.com" not in str(c) for c in post_mock.call_args_list))
+
+                # Switch back online to Gemini 4 Neon via command
+                with patch("jarvis.respond"), patch("jarvis.ui_eval"):
+                    handled_on = jarvis.handle_brain_network_command(fake_win, "use gemini neon", "use gemini neon")
+                self.assertTrue(handled_on)
+                self.assertFalse(network_permission.is_offline_mode())
+                self.assertEqual(ollama_service.get_gemini_model(), "gemini-4-neon")
+                self.assertTrue(ollama_service.is_gemini_active())
+
+            # 6) 1-second silence end-of-speech trigger defaults & HUD controls
+            sig = inspect.signature(jarvis.record_audio)
+            self.assertLessEqual(sig.parameters["silence_seconds"].default, 0.85)
+
+            quiet = (np.full(jarvis.CHUNK, 110, dtype=np.int16)).tobytes()
+            loud = (np.full(jarvis.CHUNK, 900, dtype=np.int16)).tobytes()
+            # 12 initial quiet + 4 loud + ~15 quiet (0.96s at 64ms/chunk) + sentinel (must NOT consume more than ~1s silence!)
+            class _FastSilenceMic:
+                def __init__(self, chunks):
+                    self.reads = 0
+                    self._chunks = chunks
+                def read(self, _n, exception_on_overflow=False):
+                    if self.reads >= len(self._chunks):
+                        raise AssertionError("record_audio waited too long instead of stopping near ~0.8s silence!")
+                    c = self._chunks[self.reads]
+                    self.reads += 1
+                    return c
+
+            mic = _FastSilenceMic([quiet] * 12 + [loud] * 4 + [quiet] * 16)
+            arr = jarvis.record_audio(mic, max_seconds=10, start_timeout=3.0, return_array=True)
+            self.assertIsNotNone(arr)
+            # Stopped right after ~0.8s trailing silence (13 chunks <= 14 reads after speech)
+            self.assertLessEqual(mic.reads, 31)
+
+            for tok in ('id="btn-net"', 'id="gemini-key-inp"', 'id="gemini-model-sel"', 'id="ollama-model-sel"', "setNetState", "setGeminiState"):
+                self.assertIn(tok, jarvis.HTML_GUI)
+        finally:
+            network_permission.set_offline_lock(orig_offline)
+            for k, v in orig_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 
 if __name__ == "__main__":
     unittest.main()
