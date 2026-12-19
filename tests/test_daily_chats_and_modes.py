@@ -389,15 +389,32 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
                      patch("ollama_service.requests.post", side_effect=_fake_post):
                     out = ollama_service.call_gemini_chat([
                         {"role": "system", "content": "Be concise."},
-                        {"role": "user", "content": "My key is AIzaSyDummySecret1234567890123456789012"},
+                        {"role": "user", "content": "My keys are AIzaSyDummySecret1234567890123456789012 and AQ.AbDummyTestSecret1234567890123456789012345678"},
                     ])
                 self.assertEqual(out, "Hello from Gemini 4.")
                 self.assertEqual(captured["url"], "https://generativelanguage.googleapis.com/v1/interactions")
                 self.assertEqual(captured["headers"]["Api-Revision"], "2026-05-20")
                 self.assertEqual(captured["json"]["model"], "gemini-4-hydrogen")
+                self.assertEqual(captured["json"]["input"][0]["type"], "user_input")
                 sent_user = captured["json"]["input"][0]["content"][0]["text"]
                 self.assertNotIn("AIzaSyDummySecret", sent_user)
+                self.assertNotIn("AQ.AbDummyTestSecret", sent_user)
                 self.assertIn("[hidden]", sent_user)
+
+                # Automatic 503/429 fallback to gemini-3.5-flash-lite
+                busy_resp = MagicMock(status_code=503)
+                ok_fb_resp = MagicMock(status_code=200)
+                ok_fb_resp.json.return_value = {
+                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "Fallback OK."}]}]
+                }
+                with patch.dict("sys.modules", {"google": None}), \
+                     patch("ollama_service.requests.post", side_effect=[busy_resp, ok_fb_resp]) as fb_post:
+                    fb_out = ollama_service.call_gemini_chat([{"role": "user", "content": "hi"}])
+                self.assertEqual(fb_out, "Fallback OK.")
+                self.assertEqual(
+                    [c.kwargs["json"]["model"] for c in fb_post.call_args_list],
+                    ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+                )
 
                 # 4) Interactions API SSE streaming parses step.delta text events
                 sse_lines = [

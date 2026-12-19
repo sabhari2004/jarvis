@@ -255,7 +255,7 @@ def _build_gemini_interactions_payload(
     max_tokens: int = 240,
     stream: bool = False,
 ) -> Dict[str, Any]:
-    """Build an Interactions API payload with mandatory secret/PII redaction."""
+    """Build an Interactions API payload with Step[] items and mandatory secret/PII redaction."""
     system_parts: List[str] = []
     turns: List[Dict[str, Any]] = []
     for msg in messages:
@@ -266,11 +266,11 @@ def _build_gemini_interactions_payload(
         if role == "system":
             system_parts.append(clean_text)
         else:
-            api_role = "model" if role == "assistant" else "user"
-            turns.append({"role": api_role, "content": [{"type": "text", "text": clean_text}]})
+            step_type = "model_output" if role == "assistant" else "user_input"
+            turns.append({"type": step_type, "content": [{"type": "text", "text": clean_text}]})
 
     if not turns:
-        turns = [{"role": "user", "content": [{"type": "text", "text": "Hello"}]}]
+        turns = [{"type": "user_input", "content": [{"type": "text", "text": "Hello"}]}]
 
     payload: Dict[str, Any] = {
         "model": normalize_gemini_model(model or get_gemini_model()),
@@ -395,50 +395,65 @@ def call_gemini_chat(
     }
     endpoint = f"{GEMINI_API_BASE}?alt=sse" if stream_chunk_cb is not None else GEMINI_API_BASE
 
-    try:
-        if stream_chunk_cb is not None:
-            full_parts: List[str] = []
-            with requests.post(endpoint, headers=headers, json=payload, stream=True, timeout=timeout) as resp:
-                if resp.status_code != 200:
-                    return None
-                for raw_line in resp.iter_lines(decode_unicode=True):
-                    if not raw_line:
-                        continue
-                    line = raw_line.strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
-                        continue
-                    try:
-                        ev = json.loads(data_str)
-                    except Exception:
-                        continue
-                    ev_type = ev.get("event_type", "")
-                    if ev_type == "step.delta":
-                        delta = ev.get("delta") or {}
-                        if delta.get("type") == "text":
-                            chunk = delta.get("text") or ""
-                            if chunk:
-                                full_parts.append(chunk)
-                                stream_chunk_cb(chunk)
-                    elif ev_type == "interaction.completed":
-                        if not full_parts and isinstance(ev.get("interaction"), dict):
-                            txt = _extract_gemini_interaction_text(ev["interaction"])
-                            if txt:
-                                full_parts.append(txt)
-                                stream_chunk_cb(txt)
-                        break
-            joined = "".join(full_parts).strip()
-            return joined or None
+    candidate_models = [payload["model"]]
+    if payload["model"] != "gemini-3.5-flash-lite":
+        candidate_models.append("gemini-3.5-flash-lite")
 
-        resp = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
-        if resp.status_code == 200:
-            txt = _extract_gemini_interaction_text(resp.json())
-            if txt:
-                return txt
-    except Exception:
-        pass
+    for cand_model in candidate_models:
+        req_payload = dict(payload, model=cand_model)
+        try:
+            if stream_chunk_cb is not None:
+                full_parts: List[str] = []
+                with requests.post(endpoint, headers=headers, json=req_payload, stream=True, timeout=timeout) as resp:
+                    if resp.status_code in (429, 500, 503):
+                        continue
+                    if resp.status_code != 200:
+                        return None
+                    for raw_line in resp.iter_lines(decode_unicode=True):
+                        if not raw_line:
+                            continue
+                        line = raw_line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        try:
+                            ev = json.loads(data_str)
+                        except Exception:
+                            continue
+                        ev_type = ev.get("event_type", "")
+                        if ev_type == "step.delta":
+                            delta = ev.get("delta") or {}
+                            if delta.get("type") == "text":
+                                chunk = delta.get("text") or ""
+                                if chunk:
+                                    full_parts.append(chunk)
+                                    stream_chunk_cb(chunk)
+                        elif ev_type == "interaction.completed":
+                            if not full_parts and isinstance(ev.get("interaction"), dict):
+                                txt = _extract_gemini_interaction_text(ev["interaction"])
+                                if txt:
+                                    full_parts.append(txt)
+                                    stream_chunk_cb(txt)
+                            break
+                joined = "".join(full_parts).strip()
+                if joined:
+                    return joined
+                continue
+
+            resp = requests.post(endpoint, headers=headers, json=req_payload, timeout=timeout)
+            if resp.status_code in (429, 500, 503):
+                continue
+            if resp.status_code == 200:
+                txt = _extract_gemini_interaction_text(resp.json())
+                if txt:
+                    return txt
+            else:
+                return None
+        except Exception:
+            if cand_model == candidate_models[-1]:
+                return None
     return None
 
 

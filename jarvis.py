@@ -844,7 +844,7 @@ HTML_GUI = r"""<!DOCTYPE html>
             </select>
         </div>
         <div class="drawer-row">
-            <input id="gemini-key-inp" class="drawer-input" type="password" placeholder="Gemini API key (AIza...)" autocomplete="off">
+            <input id="gemini-key-inp" class="drawer-input" type="password" placeholder="Gemini API key (AIza... / AQ....)" autocomplete="off">
             <button class="btn" id="btn-gemini-save" title="Save Gemini Key &amp; Model">SAVE</button>
         </div>
     </div>
@@ -1349,7 +1349,7 @@ HTML_GUI = r"""<!DOCTYPE html>
         }
         const keyInp = $('gemini-key-inp');
         if (keyInp) {
-            keyInp.placeholder = st.has_api_key ? 'Gemini key saved (enter new to replace)' : 'Gemini API key (AIza...)';
+            keyInp.placeholder = st.has_api_key ? 'Gemini key saved (enter new to replace)' : 'Gemini API key (AIza... / AQ....)';
         }
         if (typeof st.offline === 'boolean') window.setNetState(st.offline);
         if (st.active_label) window.setModel(st.active_label);
