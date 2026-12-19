@@ -353,18 +353,18 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
                  patch.object(jarvis, "CONFIG_PATH", os.path.join(self.tmpdir.name, "jarvis_cfg.json")), \
                  patch.object(ollama_service, "_config_file_candidates", return_value=[os.path.join(self.tmpdir.name, "cfg.json")]):
 
-                # 1) Model normalization upgrades legacy/alias strings to current Gemini 4 / 3.5 models
-                self.assertEqual(ollama_service.normalize_gemini_model(None), "gemini-4-hydrogen")
+                # 1) Model normalization upgrades legacy/alias strings to current Gemini 3.5 / 4 models
+                self.assertEqual(ollama_service.normalize_gemini_model(None), "gemini-3.5-flash-lite")
                 self.assertEqual(ollama_service.normalize_gemini_model("gemini-2.5-flash"), "gemini-4-hydrogen")
                 self.assertEqual(ollama_service.normalize_gemini_model("gemini-1.5-pro"), "gemini-4-hydrogen")
                 self.assertEqual(ollama_service.normalize_gemini_model("neon"), "gemini-4-neon")
                 self.assertEqual(ollama_service.normalize_gemini_model("carbon"), "gemini-4-carbon")
                 self.assertEqual(ollama_service.normalize_gemini_model("flash-lite"), "gemini-3.5-flash-lite")
 
-                # 2) Configure Gemini API key in isolated config & enable online mode
+                # 2) Configure Gemini API key in isolated config & enable online mode (fastest default)
                 ollama_service.set_gemini_config(
                     api_key="AIzaSyDummyTestKey12345678901234567890",
-                    model="gemini-4-hydrogen",
+                    model="gemini-3.5-flash-lite",
                     backend="auto",
                     ollama_model="llama3.2:3b",
                 )
@@ -377,7 +377,7 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
                 fake_resp.json.return_value = {
                     "id": "int_1",
                     "status": "completed",
-                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "Hello from Gemini 4."}]}],
+                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": "Hello from Gemini."}]}],
                 }
                 def _fake_post(url, headers=None, json=None, stream=False, timeout=20):
                     captured["url"] = url
@@ -391,17 +391,17 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
                         {"role": "system", "content": "Be concise."},
                         {"role": "user", "content": "My keys are AIzaSyDummySecret1234567890123456789012 and AQ.AbDummyTestSecret1234567890123456789012345678"},
                     ])
-                self.assertEqual(out, "Hello from Gemini 4.")
+                self.assertEqual(out, "Hello from Gemini.")
                 self.assertEqual(captured["url"], "https://generativelanguage.googleapis.com/v1/interactions")
                 self.assertEqual(captured["headers"]["Api-Revision"], "2026-05-20")
-                self.assertEqual(captured["json"]["model"], "gemini-4-hydrogen")
+                self.assertEqual(captured["json"]["model"], "gemini-3.5-flash-lite")
                 self.assertEqual(captured["json"]["input"][0]["type"], "user_input")
                 sent_user = captured["json"]["input"][0]["content"][0]["text"]
                 self.assertNotIn("AIzaSyDummySecret", sent_user)
                 self.assertNotIn("AQ.AbDummyTestSecret", sent_user)
                 self.assertIn("[hidden]", sent_user)
 
-                # Automatic 503/429 fallback to gemini-3.5-flash-lite
+                # Automatic 503/429 fallback to gemini-4-hydrogen
                 busy_resp = MagicMock(status_code=503)
                 ok_fb_resp = MagicMock(status_code=200)
                 ok_fb_resp.json.return_value = {
@@ -413,7 +413,7 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
                 self.assertEqual(fb_out, "Fallback OK.")
                 self.assertEqual(
                     [c.kwargs["json"]["model"] for c in fb_post.call_args_list],
-                    ["gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+                    ["gemini-3.5-flash-lite", "gemini-4-hydrogen"],
                 )
 
                 # 4) Interactions API SSE streaming parses step.delta text events

@@ -26,14 +26,14 @@ OLLAMA_TAGS_URL = f"{OLLAMA_BASE_URL}/api/tags"
 DEFAULT_MODEL = os.environ.get("JARVIS_LLM", "llama3.2:3b")
 DEFAULT_NUM_CTX = int(os.environ.get("JARVIS_NUM_CTX", "2048"))
 
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1/interactions"
 GEMINI_API_REVISION = "2026-05-20"
 GEMINI_SUPPORTED_MODELS = (
+    "gemini-3.5-flash-lite",
     "gemini-4-hydrogen",
     "gemini-4-neon",
     "gemini-4-carbon",
-    "gemini-3.5-flash-lite",
 )
 GEMINI_MODEL_ALIASES = {
     "hydrogen": "gemini-4-hydrogen",
@@ -396,8 +396,8 @@ def call_gemini_chat(
     endpoint = f"{GEMINI_API_BASE}?alt=sse" if stream_chunk_cb is not None else GEMINI_API_BASE
 
     candidate_models = [payload["model"]]
-    if payload["model"] != "gemini-3.5-flash-lite":
-        candidate_models.append("gemini-3.5-flash-lite")
+    fb_model = "gemini-4-hydrogen" if payload["model"] == "gemini-3.5-flash-lite" else "gemini-3.5-flash-lite"
+    candidate_models.append(fb_model)
 
     for cand_model in candidate_models:
         req_payload = dict(payload, model=cand_model)

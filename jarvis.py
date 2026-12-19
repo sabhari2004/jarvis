@@ -832,11 +832,11 @@ HTML_GUI = r"""<!DOCTYPE html>
             <button class="btn backend-pill" data-backend="ollama" title="Force Local Llama / Ollama">LLAMA</button>
         </div>
         <div class="drawer-row">
-            <select id="gemini-model-sel" class="drawer-input" title="Gemini 4 / 3.5 Model">
+            <select id="gemini-model-sel" class="drawer-input" title="Gemini 3.5 / 4 Model">
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fastest)</option>
                 <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
                 <option value="gemini-4-neon">gemini-4-neon</option>
                 <option value="gemini-4-carbon">gemini-4-carbon</option>
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
             </select>
             <select id="ollama-model-sel" class="drawer-input" title="Local Offline Llama / Ollama Model">
                 <option value="llama3.2:3b">llama3.2:3b</option>
