@@ -1819,7 +1819,7 @@ def _play_beep():
 def record_audio(
     mic_stream,
     max_seconds=25,
-    silence_seconds=0.80,
+    silence_seconds=0.85,
     start_timeout=8.0,
     return_array=False,
     pre_roll_ms=300,
@@ -4381,8 +4381,8 @@ _MODEL_QUESTION_RE = re.compile(
 
 
 def is_model_stack_question(norm):
-    """Match natural variations asking which local LLM / STT / TTS model JARVIS is using."""
-    if not norm or len(norm.split()) > 14:
+    """Match natural variations asking which Gemini / local LLM / STT / TTS model JARVIS is using."""
+    if not norm or len(norm.split()) > 28:
         return False
     tokens = set(norm.split())
     if tokens & {"change", "switch", "download", "install", "pull", "delete", "list", "play", "open"}:
@@ -4478,8 +4478,9 @@ def chat_streaming(window, *, fast_mode=False, target_lang=None):
         num_predict = max(num_predict, min(420, max(280, int(guard["max_predict"]))))
     timeout = 20 if fast_mode else 50
     temp = 0.5 if fast_mode else (0.7 if current_personality() == "buddy" else (0.42 if current_personality() == "coder" else 0.58))
+    ollama_ctx = guard["num_ctx"] if fast_mode else max(guard["num_ctx"], 2048)
     opts = ollama_service._gpu_ollama_options(
-        guard, {"num_predict": num_predict, "temperature": temp, "num_ctx": guard["num_ctx"]}
+        guard, {"num_predict": num_predict, "temperature": temp, "num_ctx": ollama_ctx}
     )
     # Build per-turn clean message list so corrupted or stale foreign-script history cannot hijack this reply
     send_msgs = []
@@ -4530,13 +4531,32 @@ def chat_streaming(window, *, fast_mode=False, target_lang=None):
 
             gemini_out = ollama_service.call_gemini_chat(
                 send_msgs,
-                max_tokens=max(num_predict, 260),
+                max_tokens=max(num_predict * 2, 640),
                 timeout=timeout,
                 stream_chunk_cb=_on_gemini_piece,
             )
             if (gemini_out or full.strip()) and not streamer.interrupted:
                 if not full.strip() and gemini_out:
                     _on_gemini_piece(gemini_out)
+                # Finish incomplete Gemini thought if cut off mid-sentence
+                cur_g = (full or gemini_out or "").strip()
+                if (
+                    not fast_mode
+                    and cur_g
+                    and not re.search(r'[.!?…"\')\]]$|[\u0964\u3002]$', cur_g)
+                ):
+                    cont_g_msgs = list(send_msgs) + [
+                        {"role": "assistant", "content": cur_g},
+                        {"role": "user", "content": "Finish your incomplete answer concisely in 1 to 2 complete plain sentences."},
+                    ]
+                    rem = ollama_service.call_gemini_chat(
+                        cont_g_msgs,
+                        max_tokens=220,
+                        timeout=15,
+                    )
+                    if rem:
+                        sep = "" if full.endswith((" ", "\n")) else " "
+                        _on_gemini_piece(sep + rem)
                 streamer.flush()
                 speech_finished = streamer.wait(timeout=45.0)
                 stream_error = getattr(streamer, "error", None)
@@ -5081,11 +5101,13 @@ def mem_recent_turns(n=6):
 
 def build_system_prompt():
     now = datetime.datetime.now()
+    active_llm = ollama_service.active_llm_label()
     parts = [
         base_prompt_text(),
-        f"Runtime stack: local Ollama LLM '{OLLAMA_MODEL}', Whisper STT '{WHISPER_MODEL}', Piper TTS '{current_voice()}'.",
+        f"Runtime stack: Active LLM '{active_llm}', Whisper STT '{WHISPER_MODEL}', Piper TTS '{current_voice()}'.",
         f"Current date and time: {now:%A %d %B %Y, %H:%M} (current year {now.year}). "
-        f"Always use {now.year} as the current year and never guess or invent unverified current releases or news.",
+        f"Always use {now.year} as the current year, complete every sentence cleanly without cutting off mid-thought, "
+        "never address the user as 'Sir', and never guess or invent unverified current releases or news.",
     ]
     facts = [f for f in mem_facts() if not ollama_service.is_corrupt_memory_text(f)]
     if facts:
@@ -6428,9 +6450,16 @@ _SET_GEMINI_KEY_RE = re.compile(
 
 
 def _persist_offline_mode(offline: bool) -> None:
-    cfg = _read_json(CONFIG_PATH, {})
-    cfg["offline_mode"] = bool(offline)
-    _write_json(CONFIG_PATH, cfg)
+    try:
+        cfg = _read_json(CONFIG_PATH, {})
+        cfg["offline_mode"] = bool(offline)
+        _write_json(CONFIG_PATH, cfg)
+    except OSError:
+        pass
+    try:
+        ollama_service._write_jarvis_config({"offline_mode": bool(offline)})
+    except Exception:
+        pass
     network_permission.set_offline_lock(bool(offline))
 
 
@@ -6912,6 +6941,11 @@ def ui_init(window):
     set_compact_mode(bool(cfg.get("compact_mode", False)), persist=False)
     refresh_system_prompt()
     saved_offline = cfg.get("offline_mode")
+    if saved_offline is None:
+        try:
+            saved_offline = ollama_service._read_jarvis_config().get("offline_mode")
+        except Exception:
+            saved_offline = None
     network_permission.set_offline_lock((access_level() != "FULL") if saved_offline is None else bool(saved_offline))
     ui_eval(f"if (typeof setCallState === 'function') setCallState({json.dumps(call_mode_on())});")
     ui_eval(f"if (typeof setSkydiveState === 'function') setSkydiveState({json.dumps(skydive_watch_on())});")
@@ -7511,7 +7545,7 @@ def transcribe_audio(whisper_model, audio_input, beam_size=None):
         beam_size=beam,                   # beam_size=2 for multilingual small int8
         best_of=1,
         vad_filter=True,
-        vad_parameters={"threshold": 0.38, "min_silence_duration_ms": 500, "speech_pad_ms": 180},
+        vad_parameters={"threshold": 0.35, "min_silence_duration_ms": 600, "speech_pad_ms": 220},
         condition_on_previous_text=False,
         initial_prompt=WHISPER_PROMPT,
         hotwords=WHISPER_HOTWORDS,
@@ -7908,7 +7942,7 @@ def run_jarvis_backend(window):
                 while voice_manager.is_speaking():
                     time.sleep(0.05)
                     flush_mic(mic_stream)
-                _sil   = 0.85 if typing_mode_on() else 0.75
+                _sil   = 0.95 if typing_mode_on() else 0.90
                 _max_s = 25
                 _rt_prof = _VOICE_SESSION.resolve_runtime_stt_profile(
                     WHISPER_MODEL, WHISPER_DEVICE, WHISPER_COMPUTE, WHISPER_THREADS, WHISPER_BEAM

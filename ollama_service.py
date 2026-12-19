@@ -272,13 +272,18 @@ def _build_gemini_interactions_payload(
     if not turns:
         turns = [{"type": "user_input", "content": [{"type": "text", "text": "Hello"}]}]
 
+    model_id = normalize_gemini_model(model or get_gemini_model())
+    gen_cfg: Dict[str, Any] = {
+        "max_output_tokens": max(512, int(max_tokens)),
+    }
+    if model_id in ("gemini-3.5-flash-lite", "gemini-4-hydrogen"):
+        gen_cfg["thinking_level"] = "minimal"
+
     payload: Dict[str, Any] = {
-        "model": normalize_gemini_model(model or get_gemini_model()),
+        "model": model_id,
         "input": turns,
         "store": False,
-        "generation_config": {
-            "max_output_tokens": max(64, int(max_tokens)),
-        },
+        "generation_config": gen_cfg,
     }
     if system_parts:
         payload["system_instruction"] = "\n\n".join(system_parts)
@@ -661,12 +666,17 @@ def _gpu_ollama_options(guard: Dict[str, Any], base_opts: Dict[str, Any]) -> Dic
 
 
 def get_current_datetime_context() -> str:
-    """Return real system date/year/time and local model stack guidance for Ollama context."""
+    """Return real system date/year/time and live LLM runtime stack guidance."""
     now = datetime.datetime.now()
+    if is_gemini_active():
+        runtime_desc = f"Gemini API '{get_gemini_model()}' (online, with Ollama '{get_preferred_ollama_model()}' offline fallback)"
+    else:
+        runtime_desc = f"local Ollama LLM '{get_preferred_ollama_model()}'"
     return (
         f"Real system date/time: {now:%A, %d %B %Y %H:%M} (current year {now.year}). "
-        f"Active local runtime: Ollama LLM '{DEFAULT_MODEL}'. "
-        f"Always use {now.year} as the current year and never invent or guess unverified current movie releases, news, or live {now.year} events."
+        f"Active runtime: {runtime_desc}. "
+        f"Always use {now.year} as the current year, answer completely without mid-sentence cutoff, "
+        "never address the user as 'Sir', and never invent or guess unverified current movie releases, news, or live events."
     )
 
 
@@ -1130,7 +1140,8 @@ def decide_action(
     p = persona_manager.get_persona(pid) or persona_manager.get_persona("jarvis")
     specs = tool_registry.get_tool_specs(p.id)
     guard = compute_resource_guardrails()
-    compact_mode = guard["num_ctx"] <= 1024
+    gemini_on = is_gemini_active()
+    compact_mode = (not gemini_on) and (guard["num_ctx"] <= 1024)
     catalog_text = _format_tool_catalog(specs, compact=compact_mode)
 
     target_lang = detect_prompt_language(prompt, stt_lang=stt_lang)
@@ -1199,10 +1210,10 @@ def decide_action(
     }
 
     raw = ""
-    if is_gemini_active():
+    if gemini_on:
         raw = call_gemini_chat(
             messages,
-            max_tokens=min(260, guard["max_predict"]),
+            max_tokens=min(max(guard["max_predict"], 480), 640),
             timeout=min(18, timeout),
         ) or ""
 
@@ -1263,11 +1274,8 @@ def decide_action(
             "fallback": True,
         } if (
             not reply
-            or (
-                len(reply) > 35
-                and not re.search(r'[.!?…"\')\]]$|[\u0964\u3002]$', reply)
-            )
-            or re.search(r"\b(?:text-based\s+(?:ai|assistant|conversation)|cannot\s+hear\s+or\s+speak|not\s+capable\s+of\s+hearing)\b", reply, re.I)
+            or not re.search(r'[.!?…"\')\]]$|[\u0964\u3002]$', reply)
+            or re.search(r"\b(?:sir|text-based\s+(?:ai|assistant|conversation)|cannot\s+hear\s+or\s+speak|not\s+capable\s+of\s+hearing)\b", reply, re.I)
             or is_fake_action_roleplay(reply)
         ) else {"mode": "chat", "tool": None, "args": {}, "reply": reply, "fallback": False}
 

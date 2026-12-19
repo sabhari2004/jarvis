@@ -345,11 +345,14 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
         import ollama_service
         import network_permission
         import persona_manager
+        import memory_manager
 
         orig_offline = network_permission.is_offline_mode()
         orig_env = {k: os.environ.get(k) for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "JARVIS_GEMINI_MODEL", "JARVIS_LLM_BACKEND")}
         try:
             with patch.object(persona_manager, "get_config_dir", return_value=self.tmpdir.name), \
+                 patch.object(memory_manager, "_db", None), \
+                 patch.object(memory_manager, "DB_PATH", os.path.join(self.tmpdir.name, "mem_iso.db")), \
                  patch.object(jarvis, "CONFIG_PATH", os.path.join(self.tmpdir.name, "jarvis_cfg.json")), \
                  patch.object(ollama_service, "_config_file_candidates", return_value=[os.path.join(self.tmpdir.name, "cfg.json")]):
 
@@ -395,6 +398,8 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
                 self.assertEqual(captured["url"], "https://generativelanguage.googleapis.com/v1/interactions")
                 self.assertEqual(captured["headers"]["Api-Revision"], "2026-05-20")
                 self.assertEqual(captured["json"]["model"], "gemini-3.5-flash-lite")
+                self.assertEqual(captured["json"]["generation_config"].get("thinking_level"), "minimal")
+                self.assertGreaterEqual(captured["json"]["generation_config"].get("max_output_tokens", 0), 512)
                 self.assertEqual(captured["json"]["input"][0]["type"], "user_input")
                 sent_user = captured["json"]["input"][0]["content"][0]["text"]
                 self.assertNotIn("AIzaSyDummySecret", sent_user)
@@ -466,13 +471,25 @@ class TestDailyChatsModesAndScreenshotFixes(unittest.TestCase):
                 # Must hit local Ollama only, never generativelanguage.googleapis.com
                 self.assertTrue(all("googleapis.com" not in str(c) for c in post_mock.call_args_list))
 
-                # Switch back online to Gemini 4 Neon via command
+                # Switch back online to Gemini 4 Neon via command & verify self-awareness + anti-sir guard
                 with patch("jarvis.respond"), patch("jarvis.ui_eval"):
                     handled_on = jarvis.handle_brain_network_command(fake_win, "use gemini neon", "use gemini neon")
                 self.assertTrue(handled_on)
                 self.assertFalse(network_permission.is_offline_mode())
                 self.assertEqual(ollama_service.get_gemini_model(), "gemini-4-neon")
                 self.assertTrue(ollama_service.is_gemini_active())
+                self.assertIn("gemini-4-neon", jarvis.build_system_prompt().lower())
+                self.assertTrue(jarvis.is_model_stack_question(
+                    jarvis.normalize("So what are you doing right now? Can you just tell me, What is the current model that your using right now")
+                ))
+                sir_resp = MagicMock(status_code=200)
+                sir_resp.json.return_value = {
+                    "steps": [{"type": "model_output", "content": [{"type": "text", "text": json.dumps({"mode": "chat", "tool": None, "args": {}, "reply": "All good, sir."})}]}]
+                }
+                with patch.dict("sys.modules", {"google": None}), \
+                     patch("ollama_service.requests.post", return_value=sir_resp):
+                    dec_sir = ollama_service.decide_action("jarvis", "how is it going")
+                self.assertTrue(dec_sir["fallback"])
 
             # 6) 1-second silence end-of-speech trigger defaults & HUD controls
             sig = inspect.signature(jarvis.record_audio)
